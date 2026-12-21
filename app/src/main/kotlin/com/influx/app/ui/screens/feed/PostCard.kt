@@ -52,7 +52,8 @@ fun PostCard(
     onHideClick: (Int) -> Unit,
     onReportClick: (Int) -> Unit,
     onDeleteClick: (Int) -> Unit,
-    onHashtagClick: (String) -> Unit = {}
+    onHashtagClick: (String) -> Unit = {},
+    onMentionClick: (String) -> Unit = {}
 ) {
     val ext = LocalInfluxColors.current
     val context = LocalContext.current
@@ -216,28 +217,43 @@ fun PostCard(
                             text = post.content,
                             textColor = Color.White,
                             hashtagColor = Color.Yellow,
+                            mentionColor = Color(0xFFFFCDD2),
                             fontSize = 20.sp,
                             lineHeight = 28.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
-                            onHashtagClick = onHashtagClick
+                            onHashtagClick = onHashtagClick,
+                            onMentionClick = onMentionClick
                         )
                     }
                 } else {
                     HashtagAnnotatedText(
                         text = post.content,
                         textColor = ext.textMain,
-                        hashtagColor = AppColors.Primary,
+                        hashtagColor = ext.primary,
+                        mentionColor = ext.accentRed,
                         fontSize = 15.sp,
                         lineHeight = 22.sp,
                         onHashtagClick = onHashtagClick,
+                        onMentionClick = onMentionClick,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            // Link preview if available
-            if (!post.linkPreviewUrl.isNullOrBlank()) {
+            // Embedded YouTube player (auto-detected or explicitly attached)
+            val ytId = post.youtubeVideoId
+            if (!ytId.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                YouTubeEmbedPlayer(
+                    videoId = ytId,
+                    height = 220.dp,
+                    modifier = Modifier.padding(horizontal = 10.dp)
+                )
+            }
+
+            // Link preview if available (hide duplicate preview if already rendered as YouTube)
+            if (!post.linkPreviewUrl.isNullOrBlank() && ytId.isNullOrBlank()) {
                 Surface(
                     color = ext.divider.copy(alpha = 0.25f),
                     shape = RoundedCornerShape(12.dp),
@@ -266,7 +282,7 @@ fun PostCard(
                             if (!post.linkPreviewDesc.isNullOrBlank()) {
                                 Text(post.linkPreviewDesc, color = ext.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
-                            Text(post.linkPreviewUrl, color = AppColors.Primary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(post.linkPreviewUrl, color = ext.primary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

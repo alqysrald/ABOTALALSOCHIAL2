@@ -341,39 +341,43 @@ fun ReactionSummaryRow(
 fun HashtagAnnotatedText(
     text: String,
     textColor: Color,
-    hashtagColor: Color = AppColors.Primary,
+    hashtagColor: Color = LocalInfluxColors.current.primary,
+    mentionColor: Color = LocalInfluxColors.current.accentRed,
     fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
     lineHeight: androidx.compose.ui.unit.TextUnit = 22.sp,
     fontWeight: FontWeight = FontWeight.Normal,
     textAlign: androidx.compose.ui.text.style.TextAlign = androidx.compose.ui.text.style.TextAlign.Start,
     onHashtagClick: (String) -> Unit,
+    onMentionClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val hashtagRegex = remember { Regex("#([\\p{L}\\p{N}_]{2,64})") }
-    val annotated: AnnotatedString = remember(text, hashtagColor, fontWeight) {
+    val socialRegex = remember { Regex("([#@])([\\p{L}\\p{N}_.]{2,64})") }
+    val annotated: AnnotatedString = remember(text, hashtagColor, mentionColor, fontWeight) {
         buildAnnotatedString {
             var lastIdx = 0
-            hashtagRegex.findAll(text).forEach { match ->
+            socialRegex.findAll(text).forEach { match ->
                 if (match.range.first > lastIdx) {
                     append(text.substring(lastIdx, match.range.first))
                 }
-                val rawTag = match.value
-                val cleanTag = match.groupValues[1]
+                val prefix = match.groupValues[1]
+                val rawToken = match.value
+                val cleanToken = match.groupValues[2]
+                val isMention = prefix == "@"
                 withLink(
                     LinkAnnotation.Clickable(
-                        tag = "hashtag_$cleanTag",
+                        tag = if (isMention) "mention_$cleanToken" else "hashtag_$cleanToken",
                         styles = TextLinkStyles(
                             style = SpanStyle(
-                                color = hashtagColor,
+                                color = if (isMention) mentionColor else hashtagColor,
                                 fontWeight = FontWeight.Bold,
                                 textDecoration = TextDecoration.None
                             )
                         )
                     ) {
-                        onHashtagClick(cleanTag)
+                        if (isMention) onMentionClick(cleanToken) else onHashtagClick(cleanToken)
                     }
                 ) {
-                    append(rawTag)
+                    append(rawToken)
                 }
                 lastIdx = match.range.last + 1
             }
@@ -453,7 +457,7 @@ fun GradientPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isLoading: Boolean = false,
-    colors: List<Color> = listOf(AppColors.BrandBlue, Color(0xFF0284C7))
+    colors: List<Color> = listOf(LocalInfluxColors.current.brandBlue, LocalInfluxColors.current.primary, LocalInfluxColors.current.accentRed)
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()

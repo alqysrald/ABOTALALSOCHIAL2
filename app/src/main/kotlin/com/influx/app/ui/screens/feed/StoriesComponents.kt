@@ -1,22 +1,27 @@
 package com.influx.app.ui.screens.feed
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -31,9 +36,9 @@ import com.influx.app.data.models.StoryGroup
 import com.influx.app.data.models.UserModel
 import com.influx.app.l10n.AppStrings
 import com.influx.app.ui.components.CustomAvatar
-import com.influx.app.ui.theme.AppColors
 import com.influx.app.ui.theme.LocalInfluxColors
 import com.influx.app.utils.UrlUtils
+import kotlinx.coroutines.delay
 
 @Composable
 fun StoriesRow(
@@ -51,7 +56,7 @@ fun StoriesRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
+            item(key = "add_story") {
                 AddStoryCard(currentUser = currentUser, onClick = onAddStoryClick)
             }
             items(stories, key = { it.user.id }) { group ->
@@ -69,11 +74,15 @@ private fun AddStoryCard(
     val ext = LocalInfluxColors.current
     Box(
         modifier = Modifier
-            .width(104.dp)
-            .height(175.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(108.dp)
+            .height(180.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(ext.cardBg)
-            .border(1.dp, ext.divider, RoundedCornerShape(16.dp))
+            .border(
+                1.2.dp,
+                Brush.verticalGradient(listOf(ext.primary.copy(alpha = 0.55f), ext.accentRed.copy(alpha = 0.45f))),
+                RoundedCornerShape(18.dp)
+            )
             .testTag("add_story_card")
             .clickable(onClick = onClick)
     ) {
@@ -84,12 +93,12 @@ private fun AddStoryCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.65f)
+                    .weight(0.66f)
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.35f)
+                    .weight(0.34f)
                     .background(ext.cardBg)
                     .padding(top = 18.dp, bottom = 6.dp, start = 6.dp, end = 6.dp),
                 contentAlignment = Alignment.Center
@@ -109,10 +118,12 @@ private fun AddStoryCard(
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .offset(y = 22.dp)
-                .size(34.dp)
+                .offset(y = 24.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(AppColors.Primary)
+                .background(
+                    Brush.linearGradient(listOf(ext.brandBlue, ext.primary, ext.accentRed))
+                )
                 .border(2.5.dp, ext.cardBg, CircleShape),
             contentAlignment = Alignment.Center
         ) {
@@ -126,16 +137,35 @@ private fun StoryGroupCard(
     group: StoryGroup,
     onClick: () -> Unit
 ) {
+    val ext = LocalInfluxColors.current
     val firstStory = group.stories.firstOrNull()
-    val ringColor = if (group.hasUnseen) AppColors.Primary else Color.Gray.copy(alpha = 0.5f)
-    val bgHex = firstStory?.bgColor?.let { parseColorSafe(it) } ?: AppColors.Primary
+    val bgHex = firstStory?.bgColor?.let { parseColorSafe(it) } ?: ext.brandBlue
+
+    val infinite = rememberInfiniteTransition(label = "story_ring")
+    val angle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing)),
+        label = "ring_angle"
+    )
+
+    val ringBrush = if (group.hasUnseen) {
+        Brush.sweepGradient(listOf(ext.brandBlue, ext.primary, Color.White, ext.accentRed, ext.brandBlue))
+    } else {
+        Brush.linearGradient(listOf(Color.Gray.copy(alpha = 0.55f), Color.Gray.copy(alpha = 0.35f)))
+    }
 
     Box(
         modifier = Modifier
-            .width(104.dp)
-            .height(175.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(108.dp)
+            .height(180.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(bgHex)
+            .border(
+                width = if (group.hasUnseen) 1.5.dp else 0.5.dp,
+                brush = ringBrush,
+                shape = RoundedCornerShape(18.dp)
+            )
             .clickable(onClick = onClick)
     ) {
         if (firstStory?.fullMediaUrl != null) {
@@ -149,6 +179,7 @@ private fun StoryGroupCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(Brush.linearGradient(listOf(bgHex, ext.accentRed.copy(alpha = 0.65f))))
                     .padding(10.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -169,27 +200,51 @@ private fun StoryGroupCard(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Black.copy(alpha = 0.25f), Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                        colors = listOf(Color.Black.copy(alpha = 0.25f), Color.Transparent, Color.Black.copy(alpha = 0.72f))
                     )
                 )
         )
 
+        // Animated rotating Blue-White-Red ring around avatar
         Box(
             modifier = Modifier
                 .padding(8.dp)
-                .size(38.dp)
-                .clip(CircleShape)
-                .border(2.5.dp, ringColor, CircleShape)
-                .padding(2.dp)
+                .size(42.dp),
+            contentAlignment = Alignment.Center
         ) {
-            CustomAvatar(imageUrl = group.user.avatarFullUrl, name = group.user.name, size = 32.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .rotate(if (group.hasUnseen) angle else 0f)
+                    .clip(CircleShape)
+                    .border(2.5.dp, ringBrush, CircleShape)
+            )
+            CustomAvatar(imageUrl = group.user.avatarFullUrl, name = group.user.name, size = 34.dp)
+        }
+
+        if (group.stories.size > 1) {
+            Surface(
+                color = ext.accentRed.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    "${group.stories.size}",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
 
         Text(
             text = group.user.name,
             color = Color.White,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -207,6 +262,7 @@ fun StoryViewerDialog(
     onReactStory: (Int, String) -> Unit,
     onReplyStory: (Int, String) -> Unit
 ) {
+    val ext = LocalInfluxColors.current
     var index by remember { mutableIntStateOf(0) }
     val stories = group.stories
     if (stories.isEmpty()) {
@@ -215,9 +271,35 @@ fun StoryViewerDialog(
     }
     val current = stories[index.coerceIn(0, stories.lastIndex)]
     var replyText by remember { mutableStateOf("") }
+    var isPaused by remember { mutableStateOf(false) }
+    var progress by remember(current.id) { mutableFloatStateOf(0f) }
+    var sentEmoji by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(current.id) {
+    // Auto-advancing 5s segmented story timer
+    LaunchedEffect(current.id, isPaused) {
         onViewStory(current.id)
+        val stepMs = 50L
+        val totalMs = 5000L
+        while (progress < 1f) {
+            if (!isPaused) {
+                delay(stepMs)
+                progress = (progress + stepMs.toFloat() / totalMs).coerceAtMost(1f)
+            } else {
+                delay(80L)
+            }
+        }
+        if (index < stories.lastIndex) {
+            index++
+        } else {
+            onDismiss()
+        }
+    }
+
+    LaunchedEffect(sentEmoji) {
+        if (sentEmoji != null) {
+            delay(900)
+            sentEmoji = null
+        }
     }
 
     Dialog(
@@ -238,11 +320,11 @@ fun StoryViewerDialog(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val bg = current.bgColor?.let { parseColorSafe(it) } ?: AppColors.Primary
+                val bg = current.bgColor?.let { parseColorSafe(it) } ?: ext.brandBlue
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(bg)
+                        .background(Brush.verticalGradient(listOf(bg, ext.accentRed.copy(alpha = 0.72f))))
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -256,31 +338,43 @@ fun StoryViewerDialog(
                 }
             }
 
-            // Tap zones left/right
-            Row(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable {
-                            if (index > 0) index-- else onDismiss()
-                        }
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable {
-                            if (index < stories.lastIndex) index++ else onDismiss()
-                        }
+            // Tap zones + press-and-hold pause
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(current.id) {
+                        detectTapGestures(
+                            onPress = {
+                                isPaused = true
+                                tryAwaitRelease()
+                                isPaused = false
+                            },
+                            onTap = { offset ->
+                                if (offset.x < size.width / 3f) {
+                                    if (index > 0) index-- else onDismiss()
+                                } else {
+                                    if (index < stories.lastIndex) index++ else onDismiss()
+                                }
+                            }
+                        )
+                    }
+            ) {}
+
+            // Reaction floating toast feedback
+            if (sentEmoji != null) {
+                Text(
+                    text = sentEmoji!!,
+                    fontSize = 54.sp,
+                    modifier = Modifier.align(Alignment.Center)
                 )
             }
 
-            // Top bars + user info
+            // Top segmented auto-advancing progress bars + user info
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
                     .padding(12.dp)
             ) {
                 Row(
@@ -288,10 +382,15 @@ fun StoryViewerDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     stories.forEachIndexed { i, _ ->
+                        val p = when {
+                            i < index -> 1f
+                            i == index -> progress
+                            else -> 0f
+                        }
                         LinearProgressIndicator(
-                            progress = { if (i <= index) 1f else 0.25f },
+                            progress = { p },
                             color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.3f),
+                            trackColor = Color.White.copy(alpha = 0.30f),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(3.dp)
@@ -301,26 +400,31 @@ fun StoryViewerDialog(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CustomAvatar(imageUrl = group.user.avatarFullUrl, name = group.user.name, size = 36.dp)
+                    CustomAvatar(imageUrl = group.user.avatarFullUrl, name = group.user.name, size = 38.dp)
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = group.user.name,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = group.user.name,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        if (isPaused) {
+                            Text("متوقف مؤقتاً", color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
+                        }
+                    }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                        Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White)
                     }
                 }
             }
 
-            // Bottom reply bar + quick reactions
+            // Bottom quick reactions + reply bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))))
                     .padding(12.dp)
             ) {
                 if (!current.content.isNullOrBlank() && current.fullMediaUrl != null) {
@@ -330,6 +434,28 @@ fun StoryViewerDialog(
                         fontSize = 14.sp,
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
+                }
+                // Quick emoji reaction strip
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    listOf("love" to "❤️", "haha" to "😂", "wow" to "😮", "fire" to "🔥", "clap" to "👏").forEach { (key, emoji) ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable {
+                                    sentEmoji = emoji
+                                    onReactStory(current.id, key)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(emoji, fontSize = 20.sp)
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -358,10 +484,7 @@ fun StoryViewerDialog(
                             }
                         }
                     ) {
-                        Icon(Icons.Filled.Send, contentDescription = "Send", tint = Color.White)
-                    }
-                    IconButton(onClick = { onReactStory(current.id, "love") }) {
-                        Text("❤️", fontSize = 20.sp)
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = Color.White)
                     }
                 }
             }

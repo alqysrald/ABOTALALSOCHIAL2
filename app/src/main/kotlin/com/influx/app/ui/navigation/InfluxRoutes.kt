@@ -6,6 +6,7 @@ object InfluxRoutes {
     const val CREATE_POST = "create_post?mode={mode}&groupId={groupId}&pageSlug={pageSlug}"
     const val SINGLE_POST = "post/{postId}"
     const val CREATE_STORY = "create_story"
+    const val REELS = "reels"
     const val HASHTAG = "hashtag/{tag}"
     const val CREATOR_DASHBOARD = "creator_dashboard"
     const val ADMIN_DASHBOARD = "admin_dashboard"

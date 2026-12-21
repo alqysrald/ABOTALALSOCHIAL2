@@ -110,6 +110,11 @@ fun CreatePostScreen(
     var linkDismissed by remember { mutableStateOf(false) }
     var showAddToPost by remember { mutableStateOf(true) }
 
+    var isReelMode by remember { mutableStateOf(initialMode == "reel") }
+    var showYouTubeInput by remember { mutableStateOf(initialMode == "youtube") }
+    var youtubeUrlInput by remember { mutableStateOf("") }
+    var mentionSuggestions by remember { mutableStateOf<List<UserModel>>(emptyList()) }
+
     var showPrivacySheet by remember { mutableStateOf(false) }
     var showDestinationSheet by remember { mutableStateOf(false) }
     var showFeelingSheet by remember { mutableStateOf(initialMode == "feeling") }
@@ -142,16 +147,27 @@ fun CreatePostScreen(
         }
     }
 
-    // Launch gallery immediately if user tapped "Photo/Video" shortcut
+    // Launch gallery immediately if user tapped "Photo/Video" or "Reel" shortcut
     LaunchedEffect(initialMode) {
-        if (initialMode == "media") {
-            mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        when (initialMode) {
+            "media" -> mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            "reel" -> mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
         }
     }
 
     // Auto link preview detection when typing URLs
-    LaunchedEffect(content, mediaUris, linkDismissed) {
-        if (linkDismissed || mediaUris.isNotEmpty()) return@LaunchedEffect
+    val detectedYoutubeId = remember(youtubeUrlInput, content) {
+        com.influx.app.ui.components.YouTubeHelper.extractVideoId(youtubeUrlInput)
+            ?: com.influx.app.ui.components.YouTubeHelper.extractVideoId(
+                com.influx.app.ui.components.YouTubeHelper.extractFirstYouTubeUrl(content)
+            )
+    }
+
+    LaunchedEffect(content, mediaUris, linkDismissed, detectedYoutubeId) {
+        if (linkDismissed || mediaUris.isNotEmpty() || detectedYoutubeId != null) {
+            if (detectedYoutubeId != null) linkPreview = null
+            return@LaunchedEffect
+        }
         val url = InfluxRepository.extractFirstUrl(content)
         if (url != null && linkPreview?.url != url) {
             delay(450)
@@ -171,14 +187,34 @@ fun CreatePostScreen(
         else trendingHashtags.filter { it.tag.lowercase().contains(activeHashtagToken) }.take(6)
     }
 
-    val hasContent = content.isNotBlank() || mediaUris.isNotEmpty()
+    // Live @mention autocomplete while typing `@user`
+    val activeMentionToken = remember(content) {
+        val lastWord = content.split(Regex("\\s+")).lastOrNull().orEmpty()
+        if (lastWord.startsWith("@") && lastWord.length >= 2) lastWord.removePrefix("@") else null
+    }
+    LaunchedEffect(activeMentionToken) {
+        val q = activeMentionToken
+        if (q.isNullOrBlank()) {
+            mentionSuggestions = emptyList()
+        } else {
+            delay(250)
+            mentionSuggestions = viewModel.repo.searchUsersForTagging(q).take(6)
+        }
+    }
+
+    val hasContent = content.isNotBlank() || mediaUris.isNotEmpty() || !detectedYoutubeId.isNullOrBlank()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(AppStrings.tr("create_post"), fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (isReelMode) "إنشاء ريلز • Reel" else AppStrings.tr("create_post"),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -190,18 +226,21 @@ fun CreatePostScreen(
                             if (!hasContent) return@Button
                             isSubmitting = true
                             errorMsg = null
+                            val resolvedYt = youtubeUrlInput.trim().takeIf { it.isNotBlank() }
                             viewModel.createPost(
                                 context = context,
                                 content = content.trim(),
                                 privacy = privacy,
-                                bgColor = selectedBgColor,
+                                bgColor = if (isReelMode) null else selectedBgColor,
                                 feeling = feeling?.let { "${it.first} ${it.second}" },
                                 location = location,
                                 groupId = selectedGroupId,
                                 fanPageSlug = selectedPageSlug,
                                 mediaUris = mediaUris,
                                 taggedUserIds = taggedUsers.map { it.id },
-                                linkMetadata = linkPreview
+                                linkMetadata = linkPreview,
+                                isReel = isReelMode,
+                                youtubeUrl = resolvedYt
                             ) { res ->
                                 isSubmitting = false
                                 when (res) {
@@ -211,7 +250,7 @@ fun CreatePostScreen(
                             }
                         },
                         enabled = !isSubmitting && hasContent,
-                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (isReelMode) ext.accentRed else ext.primary),
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .padding(end = 10.dp)
@@ -220,7 +259,7 @@ fun CreatePostScreen(
                         if (isSubmitting) {
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         } else {
-                            Text(AppStrings.tr("publish"), fontWeight = FontWeight.Bold, color = Color.White)
+                            Text(if (isReelMode) "نشر الريلز" else AppStrings.tr("publish"), fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -243,10 +282,21 @@ fun CreatePostScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BottomComposerIcon(
-                        icon = Icons.Filled.Videocam,
-                        color = Color(0xFFEF4444),
-                        description = AppStrings.tr("go_live"),
-                        onClick = { onNavigate(InfluxRoutes.LIVE_STREAMS) }
+                        icon = Icons.Filled.Movie,
+                        color = ext.accentRed,
+                        description = "ريلز",
+                        onClick = {
+                            isReelMode = !isReelMode
+                            if (isReelMode) {
+                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            }
+                        }
+                    )
+                    BottomComposerIcon(
+                        icon = Icons.Filled.PlayCircleFilled,
+                        color = Color(0xFFFF0000),
+                        description = "يوتيوب",
+                        onClick = { showYouTubeInput = !showYouTubeInput }
                     )
                     BottomComposerIcon(
                         icon = Icons.Filled.PhotoLibrary,
@@ -270,7 +320,7 @@ fun CreatePostScreen(
                     )
                     BottomComposerIcon(
                         icon = Icons.Filled.GroupAdd,
-                        color = AppColors.Primary,
+                        color = ext.primary,
                         description = AppStrings.tr("tag_friends"),
                         onClick = { showTagFriendsSheet = true }
                     )
@@ -487,6 +537,54 @@ fun CreatePostScreen(
                 )
             }
 
+            // Post Mode Switcher: Regular Post vs Reel
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !isReelMode,
+                    onClick = { isReelMode = false },
+                    label = { Text("منشور عادي") },
+                    leadingIcon = { Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
+                FilterChip(
+                    selected = isReelMode,
+                    onClick = { isReelMode = true },
+                    label = { Text("فيديو ريلز 🎬") },
+                    leadingIcon = { Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
+                FilterChip(
+                    selected = showYouTubeInput,
+                    onClick = { showYouTubeInput = !showYouTubeInput },
+                    label = { Text("يوتيوب ▶") }
+                )
+            }
+
+            // Dedicated YouTube URL Input + Live Thumbnail Preview
+            AnimatedVisibility(visible = showYouTubeInput || !detectedYoutubeId.isNullOrBlank()) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
+                    OutlinedTextField(
+                        value = youtubeUrlInput,
+                        onValueChange = { youtubeUrlInput = it },
+                        label = { Text("رابط فيديو يوتيوب أو YouTube Shorts") },
+                        placeholder = { Text("https://youtu.be/... أو youtube.com/shorts/...") },
+                        singleLine = true,
+                        leadingIcon = { Icon(Icons.Filled.PlayCircleFilled, contentDescription = null, tint = Color(0xFFFF0000)) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("youtube_url_input")
+                    )
+                    detectedYoutubeId?.let { vid ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        com.influx.app.ui.components.YouTubePreviewCard(
+                            videoId = vid,
+                            onRemove = {
+                                youtubeUrlInput = ""
+                                showYouTubeInput = false
+                            }
+                        )
+                    }
+                }
+            }
+
             // Live Hashtag Autocomplete Chips
             if (hashtagSuggestions.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -498,7 +596,28 @@ fun CreatePostScreen(
                                 val prefix = if (lastSpace >= 0) content.substring(0, lastSpace + 1) else ""
                                 content = "$prefix#${item.tag} "
                             },
-                            label = { Text("#${item.tag}", color = AppColors.Primary, fontWeight = FontWeight.Bold) }
+                            label = { Text("#${item.tag}", color = ext.primary, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                }
+            }
+
+            // Live @Mention Autocomplete Chips
+            if (mentionSuggestions.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(mentionSuggestions, key = { it.id }) { u ->
+                        val handle = u.username?.takeIf { it.isNotBlank() } ?: u.name.replace(" ", "_")
+                        SuggestionChip(
+                            onClick = {
+                                val lastSpace = content.lastIndexOfAny(charArrayOf(' ', '\n'))
+                                val prefix = if (lastSpace >= 0) content.substring(0, lastSpace + 1) else ""
+                                content = "$prefix@$handle "
+                                if (u !in taggedUsers) taggedUsers = taggedUsers + u
+                                mentionSuggestions = emptyList()
+                            },
+                            icon = { CustomAvatar(imageUrl = u.avatarFullUrl, name = u.name, size = 22.dp) },
+                            label = { Text("@$handle", color = ext.accentRed, fontWeight = FontWeight.Bold) }
                         )
                     }
                 }
@@ -654,11 +773,33 @@ fun CreatePostScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GridActionCard(
+                            icon = Icons.Filled.Movie,
+                            label = "ريلز 🎬",
+                            iconColor = ext.accentRed,
+                            bgTint = ext.accentRed.copy(alpha = 0.14f),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                isReelMode = true
+                                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            }
+                        )
+                        GridActionCard(
+                            icon = Icons.Filled.PlayCircleFilled,
+                            label = "يوتيوب",
+                            iconColor = Color(0xFFFF0000),
+                            bgTint = Color(0xFFFF0000).copy(alpha = 0.14f),
+                            modifier = Modifier.weight(1f),
+                            onClick = { showYouTubeInput = true }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                     GridActionCard(
                         icon = Icons.Filled.Videocam,
                         label = AppStrings.tr("go_live"),
-                        iconColor = Color(0xFFEF4444),
-                        bgTint = Color(0xFFEF4444).copy(alpha = 0.14f),
+                        iconColor = ext.primary,
+                        bgTint = ext.primary.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { onNavigate(InfluxRoutes.LIVE_STREAMS) }
                     )

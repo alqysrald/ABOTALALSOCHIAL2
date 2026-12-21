@@ -74,6 +74,21 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
     private val _appControl = MutableStateFlow<AppControlModel?>(null)
     val appControl: StateFlow<AppControlModel?> = _appControl.asStateFlow()
 
+    private val _brandConfig = MutableStateFlow(BrandConfig())
+    val brandConfig: StateFlow<BrandConfig> = _brandConfig.asStateFlow()
+
+    private val _customTypeface = MutableStateFlow<android.graphics.Typeface?>(null)
+    val customTypeface: StateFlow<android.graphics.Typeface?> = _customTypeface.asStateFlow()
+
+    private val _feedSortMode = MutableStateFlow(com.influx.app.data.ranking.FeedSortMode.TOP)
+    val feedSortMode: StateFlow<com.influx.app.data.ranking.FeedSortMode> = _feedSortMode.asStateFlow()
+
+    private val _reels = MutableStateFlow<List<PostModel>>(emptyList())
+    val reels: StateFlow<List<PostModel>> = _reels.asStateFlow()
+
+    private val _reelsLoading = MutableStateFlow(false)
+    val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
+
     private val _showUpdateDialog = MutableStateFlow(false)
     val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
 
@@ -180,6 +195,7 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
                 _currencySymbol.value = configPair.first
                 _appControl.value = configPair.second
                 configPair.second?.let { ctrl ->
+                    applyBrandConfig(ctrl.brandConfig)
                     if (ctrl.maintenanceMode && _currentUser.value?.isAdmin != true) {
                         _startupState.value = StartupDestination.Maintenance
                         return@launch
@@ -379,8 +395,77 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { repo.getAppConfig() }.getOrNull()?.let { (curr, ctrl) ->
                 _currencySymbol.value = curr
                 _appControl.value = ctrl
+                ctrl?.brandConfig?.let { applyBrandConfig(it) }
             }
             runCatching { repo.getFeatures() }.getOrNull()?.let { _features.value = it }
+        }
+    }
+
+    fun applyBrandConfig(config: BrandConfig) {
+        _brandConfig.value = config
+        val fontUrl = config.customFontUrl.trim()
+        if (config.fontFamilyKey == "custom" && fontUrl.startsWith("http")) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val file = java.io.File(getApplication<Application>().cacheDir, "abotalal_custom_font.ttf")
+                    val bytes = java.net.URL(fontUrl).readBytes()
+                    if (bytes.size > 1024) {
+                        file.writeBytes(bytes)
+                        val tf = android.graphics.Typeface.createFromFile(file)
+                        _customTypeface.value = tf
+                    }
+                }
+            }
+        } else if (config.fontFamilyKey != "custom") {
+            _customTypeface.value = null
+        }
+    }
+
+    fun setFeedSortMode(mode: com.influx.app.data.ranking.FeedSortMode) {
+        if (_feedSortMode.value == mode) return
+        _feedSortMode.value = mode
+        refreshFeed(isPullToRefresh = true)
+    }
+
+    fun refreshReels() {
+        viewModelScope.launch {
+            _reelsLoading.value = true
+            val list = runCatching { repo.getReelsFeed(page = 1, limit = 30) }.getOrDefault(emptyList())
+            _reels.value = list
+            _reelsLoading.value = false
+        }
+    }
+
+    fun toggleReelReaction(postId: Int, type: String = "like") {
+        _reels.update { list ->
+            list.map { p ->
+                if (p.id == postId) {
+                    val prev = p.userReaction
+                    val same = prev == type
+                    val newReact = if (same) null else type
+                    val delta = when {
+                        same -> -1
+                        prev == null -> 1
+                        else -> 0
+                    }
+                    p.copy(userReaction = newReact, likesCount = (p.likesCount + delta).coerceAtLeast(0))
+                } else p
+            }
+        }
+        togglePostReaction(postId, type)
+    }
+
+    fun toggleReelSave(postId: Int) {
+        _reels.update { list -> list.map { if (it.id == postId) it.copy(isSaved = !it.isSaved) else it } }
+        toggleSavePost(postId)
+    }
+
+    fun resolveProfileByUsername(username: String, onFound: (Int) -> Unit) {
+        viewModelScope.launch {
+            val res = repo.getProfile(username.removePrefix("@"))
+            if (res is RepoResult.Success) {
+                onFound(res.data.first.id)
+            }
         }
     }
 
@@ -491,7 +576,7 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
                     newPostsCount = 0
                 )
             }
-            when (val res = repo.getFeed(page = 1, country = _selectedCountry.value)) {
+            when (val res = repo.getFeed(page = 1, country = _selectedCountry.value, sortMode = _feedSortMode.value)) {
                 is RepoResult.Success -> {
                     val pageRes = res.data
                     _feedState.update {
@@ -523,7 +608,7 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _feedState.update { it.copy(isLoadingMore = true) }
             val nextPage = current.currentPage + 1
-            when (val res = repo.getFeed(page = nextPage, country = _selectedCountry.value)) {
+            when (val res = repo.getFeed(page = nextPage, country = _selectedCountry.value, sortMode = _feedSortMode.value)) {
                 is RepoResult.Success -> {
                     val pageRes = res.data
                     _feedState.update { state ->
@@ -659,6 +744,8 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
         mediaUris: List<Uri>,
         taggedUserIds: List<Int> = emptyList(),
         linkMetadata: LinkMetadata? = null,
+        isReel: Boolean = false,
+        youtubeUrl: String? = null,
         onResult: (RepoResult<PostModel>) -> Unit
     ) {
         viewModelScope.launch {
@@ -675,10 +762,13 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
                 fanPageSlug = fanPageSlug,
                 taggedUserIds = taggedUserIds,
                 linkMetadata = linkMetadata,
-                mediaUris = mediaUris
+                mediaUris = mediaUris,
+                isReel = isReel,
+                youtubeUrl = youtubeUrl
             )
             if (res is RepoResult.Success) {
                 refreshFeed(isPullToRefresh = true)
+                if (isReel) refreshReels()
             }
             onResult(res)
         }

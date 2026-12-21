@@ -46,6 +46,7 @@ import com.influx.app.ui.screens.groups.GroupsTabScreen
 import com.influx.app.ui.screens.live.LiveRoomScreen
 import com.influx.app.ui.screens.main.MainScreen
 import com.influx.app.ui.screens.marketplace.MarketplaceScreen
+import com.influx.app.ui.screens.reels.ReelsScreen
 import com.influx.app.ui.screens.splash.MaintenanceScreen
 import com.influx.app.ui.screens.splash.OnboardingScreen
 import com.influx.app.ui.screens.splash.SplashScreen
@@ -54,6 +55,7 @@ import com.influx.app.ui.screens.wallet.BadgeShopScreen
 import com.influx.app.ui.screens.wallet.WalletScreen
 import com.influx.app.ui.screens.watch.WatchScreen
 import com.influx.app.ui.theme.AppColors
+import com.influx.app.ui.theme.DynamicBrandTheme
 import com.influx.app.ui.theme.InfluxTheme
 import com.influx.app.ui.viewmodel.InfluxViewModel
 import com.influx.app.ui.viewmodel.StartupDestination
@@ -70,13 +72,35 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsState()
+            val brandConfig by viewModel.brandConfig.collectAsState()
+            val customTypeface by viewModel.customTypeface.collectAsState()
             val language by viewModel.language.collectAsState()
             val startupState by viewModel.startupState.collectAsState()
             val appControl by viewModel.appControl.collectAsState()
             val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
             val context = LocalContext.current
 
-            InfluxTheme(themeMode = themeMode) {
+            val dynamicBrandTheme = remember(brandConfig) {
+                DynamicBrandTheme(
+                    appName = brandConfig.appName,
+                    tagline = brandConfig.tagline,
+                    logoUrl = brandConfig.logoUrl,
+                    primaryHex = brandConfig.primaryHex,
+                    secondaryHex = brandConfig.secondaryHex,
+                    accentHex = brandConfig.accentHex,
+                    fontFamilyKey = brandConfig.fontFamilyKey,
+                    customFontUrl = brandConfig.customFontUrl,
+                    enableGradients = brandConfig.enableGradients,
+                    enableWaves = brandConfig.enableWaves,
+                    enableGlass = brandConfig.enableGlass
+                )
+            }
+
+            InfluxTheme(
+                themeMode = themeMode,
+                brandTheme = dynamicBrandTheme,
+                customTypeface = customTypeface
+            ) {
                 CompositionLocalProvider(
                     LocalLayoutDirection provides language.layoutDirection,
                     LocalAppLanguage provides language
@@ -298,6 +322,10 @@ private fun InfluxMainNavHost(
 
         composable(InfluxRoutes.CREATE_STORY) {
             CreateStoryScreen(viewModel = viewModel, onBack = goBack)
+        }
+
+        composable(InfluxRoutes.REELS) {
+            ReelsScreen(viewModel = viewModel, onNavigate = navigate, onBack = goBack)
         }
 
         composable(

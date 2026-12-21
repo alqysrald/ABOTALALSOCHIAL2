@@ -274,8 +274,22 @@ data class CampaignModel(
     val status: String = "active",
     val createdAt: String? = null,
     val user: UserModel? = null,
-    val mediaUrls: List<String> = emptyList()
+    val mediaUrls: List<String> = emptyList(),
+    val brandName: String? = null,
+    val objective: String = "awareness", // awareness, traffic, engagement, conversion
+    val placement: String = "feed",      // feed, stories, reels, banner
+    val dailyBudget: Double? = null,
+    val targetCountry: String = "all",
+    val ctaText: String = "اعرف المزيد",
+    val targetUrl: String? = null,
+    val impressionsCount: Int = 0,
+    val clicksCount: Int = 0,
+    val spendAmount: Double = 0.0,
+    val durationDays: Int = 7
 ) {
+    val ctrPercent: Double
+        get() = if (impressionsCount > 0) (clicksCount.toDouble() / impressionsCount.toDouble()) * 100.0 else 0.0
+
     companion object {
         fun fromJson(json: JSONObject): CampaignModel {
             val platArr = json.optJSONArray("platforms")
@@ -294,6 +308,10 @@ data class CampaignModel(
                     }
                 }
             }
+            val directMedia = json.optStr("media_url") ?: json.optStr("image_url")
+            if (!directMedia.isNullOrBlank() && media.isEmpty()) {
+                media.add(UrlUtils.getFullUrl(directMedia))
+            }
             return CampaignModel(
                 id = json.optIntSafe("id"),
                 userId = json.optIntSafe("user_id"),
@@ -307,8 +325,19 @@ data class CampaignModel(
                 mediaType = json.optStr("media_type") ?: "none",
                 status = json.optStr("status") ?: "active",
                 createdAt = json.optStr("created_at"),
-                user = json.optJSONObject("user")?.let { UserModel.fromJson(it) },
-                mediaUrls = media
+                user = (json.optJSONObject("user") ?: json.optJSONObject("profiles"))?.let { UserModel.fromJson(it) },
+                mediaUrls = media,
+                brandName = json.optStr("brand_name") ?: json.optJSONObject("user")?.optStr("name"),
+                objective = json.optStr("objective") ?: "awareness",
+                placement = json.optStr("placement") ?: "feed",
+                dailyBudget = if (json.has("daily_budget") && !json.isNull("daily_budget")) json.optDoubleSafe("daily_budget") else null,
+                targetCountry = json.optStr("target_country") ?: "all",
+                ctaText = json.optStr("cta_text") ?: "اعرف المزيد",
+                targetUrl = json.optStr("target_url"),
+                impressionsCount = json.optIntSafe("impressions_count"),
+                clicksCount = json.optIntSafe("clicks_count"),
+                spendAmount = json.optDoubleSafe("spend_amount"),
+                durationDays = json.optIntSafe("duration_days", 7)
             )
         }
     }

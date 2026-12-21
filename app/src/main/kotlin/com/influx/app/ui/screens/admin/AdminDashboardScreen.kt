@@ -27,16 +27,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.influx.app.data.models.AdminOverviewStats
-import com.influx.app.data.models.ReportItem
 import com.influx.app.data.models.UserModel
 import com.influx.app.data.repository.RepoResult
+import com.influx.app.ui.components.AnimatedBrandWaveHeader
+import com.influx.app.ui.components.BrandGlassCard
+import com.influx.app.ui.components.BrandTricolorStrip
 import com.influx.app.ui.components.CustomAvatar
-import com.influx.app.ui.components.GradientPrimaryButton
 import com.influx.app.ui.theme.AppColors
 import com.influx.app.ui.theme.LocalInfluxColors
 import com.influx.app.ui.viewmodel.InfluxViewModel
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,35 +45,48 @@ fun AdminDashboardScreen(
     onBack: () -> Unit
 ) {
     val ext = LocalInfluxColors.current
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val currentUser by viewModel.currentUser.collectAsState()
     val appControl by viewModel.appControl.collectAsState()
+    val brandConfig by viewModel.brandConfig.collectAsState()
     val features by viewModel.features.collectAsState()
     val newsTicker by viewModel.newsTicker.collectAsState()
     val currencySymbol by viewModel.currencySymbol.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
 
+    val tabs = listOf(
+        "نظرة عامة",
+        "الهوية والألوان والخطوط",
+        "المحفظة الكاملة",
+        "المستخدمون والتوثيق",
+        "الشاشات والصفحات",
+        "البلاغات والمحتوى",
+        "Agora و LiveKit"
+    )
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = AppColors.Primary)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("لوحة تحكم المسؤول", fontWeight = FontWeight.Bold)
+            Column {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = ext.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("إدارة ${brandConfig.appName}", fontWeight = FontWeight.ExtraBold)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
+                        }
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("admin_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
+                )
+                BrandTricolorStrip()
+            }
         }
     ) { padding ->
         if (currentUser?.isAdmin != true) {
@@ -84,16 +97,12 @@ fun AdminDashboardScreen(
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    color = ext.cardBg,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.border(1.dp, ext.divider, RoundedCornerShape(18.dp))
-                ) {
+                BrandGlassCard(highlightAccent = true) {
                     Column(
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Filled.Lock, contentDescription = null, tint = AppColors.Error, modifier = Modifier.size(48.dp))
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = ext.accentRed, modifier = Modifier.size(48.dp))
                         Spacer(modifier = Modifier.height(12.dp))
                         Text("الوصول مقيد للمسؤول فقط", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Spacer(modifier = Modifier.height(6.dp))
@@ -112,31 +121,68 @@ fun AdminDashboardScreen(
             ScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = ext.cardBg,
+                contentColor = ext.primary,
                 edgePadding = 12.dp
             ) {
-                listOf(
-                    "نظرة عامة",
-                    "المستخدمون",
-                    "البلاغات",
-                    "المحتوى والمدونة",
-                    "التحكم بالتطبيق"
-                ).forEachIndexed { idx, label ->
+                tabs.forEachIndexed { idx, label ->
                     Tab(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
-                        text = { Text(label, fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium) },
+                        text = {
+                            Text(
+                                text = label,
+                                color = if (selectedTab == idx) ext.primary else ext.textSecondary,
+                                fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        },
                         modifier = Modifier.testTag("admin_tab_$idx")
                     )
                 }
             }
 
             when (selectedTab) {
-                0 -> AdminOverviewTab(viewModel = viewModel, onJumpToTab = { selectedTab = it })
-                1 -> AdminUsersTab(viewModel = viewModel, snackbar = snackbarHostState)
-                2 -> AdminReportsTab(viewModel = viewModel, snackbar = snackbarHostState)
-                3 -> AdminContentTab(viewModel = viewModel, snackbar = snackbarHostState)
-                4 -> AdminControlsTab(
+                0 -> AdminOverviewTab(
                     viewModel = viewModel,
+                    appName = brandConfig.appName,
+                    tagline = brandConfig.tagline,
+                    onJumpToTab = { selectedTab = it }
+                )
+                1 -> AdminIdentityTab(
+                    viewModel = viewModel,
+                    brandConfigInitial = brandConfig,
+                    appControl = appControl,
+                    features = features,
+                    tickerEnabledInitial = newsTicker.enabled,
+                    tickerTextInitial = newsTicker.text,
+                    currencyInitial = currencySymbol,
+                    snackbar = snackbarHostState
+                )
+                2 -> AdminWalletTab(
+                    viewModel = viewModel,
+                    brandConfigInitial = brandConfig,
+                    appControl = appControl,
+                    features = features,
+                    tickerEnabledInitial = newsTicker.enabled,
+                    tickerTextInitial = newsTicker.text,
+                    currencyInitial = currencySymbol,
+                    snackbar = snackbarHostState
+                )
+                3 -> AdminUsersTab(viewModel = viewModel, snackbar = snackbarHostState)
+                4 -> AdminModulesAndPagesTab(
+                    viewModel = viewModel,
+                    brandConfigInitial = brandConfig,
+                    appControl = appControl,
+                    features = features,
+                    tickerEnabledInitial = newsTicker.enabled,
+                    tickerTextInitial = newsTicker.text,
+                    currencyInitial = currencySymbol,
+                    snackbar = snackbarHostState
+                )
+                5 -> AdminContentAndReportsTab(viewModel = viewModel, snackbar = snackbarHostState)
+                6 -> AdminLiveEnginesTab(
+                    viewModel = viewModel,
+                    brandConfigInitial = brandConfig,
                     appControl = appControl,
                     features = features,
                     tickerEnabledInitial = newsTicker.enabled,
@@ -152,6 +198,8 @@ fun AdminDashboardScreen(
 @Composable
 private fun AdminOverviewTab(
     viewModel: InfluxViewModel,
+    appName: String,
+    tagline: String,
     onJumpToTab: (Int) -> Unit
 ) {
     val ext = LocalInfluxColors.current
@@ -167,54 +215,83 @@ private fun AdminOverviewTab(
         isLoading = false
     }
 
-    if (isLoading && stats == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AppColors.Primary)
-        }
-        return
-    }
-
     val s = stats ?: AdminOverviewStats()
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AdminStatCard("المستخدمون", s.usersCount, Icons.Filled.People, AppColors.Primary, Modifier.weight(1f))
-            AdminStatCard("المبدعون", s.creatorsCount, Icons.Filled.Verified, AppColors.LivePurple, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AdminStatCard("المنشورات", s.postsCount, Icons.Filled.Article, AppColors.Success, Modifier.weight(1f))
-            AdminStatCard("البث المباشر", s.liveStreamsCount, Icons.Filled.LiveTv, AppColors.Error, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AdminStatCard("بلاغات معلقة", s.pendingReportsCount, Icons.Filled.Report, AppColors.Warning, Modifier.weight(1f))
-            AdminStatCard("طلبات توثيق", s.pendingKycCount, Icons.Filled.Badge, AppColors.BrandBlue, Modifier.weight(1f))
+        AnimatedBrandWaveHeader(height = 148.dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+            ) {
+                Text("لوحة تحكم $appName", color = Color.White, fontWeight = FontWeight.Black, fontSize = 24.sp)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(tagline, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = Color.White.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text(
+                        text = "تحكم مباشر بالهوية • المحفظة • الحملات • LiveKit",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
+        if (isLoading && stats == null) {
+            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = ext.primary)
+            }
+        }
+
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("إجراءات سريعة للمسؤول", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Button(
-                    onClick = { onJumpToTab(1) },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("إدارة المستخدمين والأرصدة والتوثيق", color = Color.White)
-                }
-                OutlinedButton(onClick = { onJumpToTab(2) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("مراجعة البلاغات (${s.pendingReportsCount})")
-                }
-                OutlinedButton(onClick = { onJumpToTab(4) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("إعدادات Agora والصيانة والميزات")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdminStatCard("المستخدمون", s.usersCount, Icons.Filled.People, ext.primary, Modifier.weight(1f))
+                AdminStatCard("المبدعون", s.creatorsCount, Icons.Filled.Verified, ext.brandBlue, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdminStatCard("المنشورات", s.postsCount, Icons.Filled.Article, AppColors.Success, Modifier.weight(1f))
+                AdminStatCard("البث المباشر", s.liveStreamsCount, Icons.Filled.LiveTv, ext.accentRed, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AdminStatCard("بلاغات معلقة", s.pendingReportsCount, Icons.Filled.Report, AppColors.Warning, Modifier.weight(1f))
+                AdminStatCard("طلبات توثيق", s.pendingKycCount, Icons.Filled.Badge, ext.primary, Modifier.weight(1f))
+            }
+
+            BrandGlassCard(modifier = Modifier.fillMaxWidth(), highlightAccent = true) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("انتقال سريع للأقسام", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Button(
+                        onClick = { onJumpToTab(1) },
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Palette, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("الهوية والألوان والخطوط", color = Color.White)
+                    }
+                    OutlinedButton(onClick = { onJumpToTab(2) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("إدارة المحفظة الكاملة وطلبات الشحن")
+                    }
+                    OutlinedButton(onClick = { onJumpToTab(6) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("اختبار وإعدادات LiveKit و Agora")
+                    }
+                    OutlinedButton(onClick = { onJumpToTab(5) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("البلاغات والحملات والمحتوى (${s.pendingReportsCount})")
+                    }
                 }
             }
         }
@@ -297,16 +374,16 @@ private fun AdminUsersTab(
             Spacer(modifier = Modifier.width(8.dp))
             Button(
                 onClick = { load() },
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
+                colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
                 modifier = Modifier.height(52.dp)
             ) {
-                Icon(Icons.Filled.Search, contentDescription = "Search", tint = Color.White)
+                Icon(Icons.Filled.Search, contentDescription = "بحث", tint = Color.White)
             }
         }
 
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AppColors.Primary)
+                CircularProgressIndicator(color = ext.primary)
             }
         } else {
             LazyColumn(
@@ -315,11 +392,7 @@ private fun AdminUsersTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(users, key = { it.id }) { u ->
-                    Surface(
-                        color = ext.cardBg,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-                    ) {
+                    BrandGlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CustomAvatar(imageUrl = u.avatarFullUrl, name = u.name, size = 48.dp)
@@ -335,15 +408,15 @@ private fun AdminUsersTab(
                                     )
                                     Text(
                                         text = "الدور: ${u.role} • التوثيق: ${u.kycStatus} • المحفظة: $currency${String.format("%.2f", u.walletBalance)}",
-                                        color = AppColors.Primary,
+                                        color = ext.primary,
                                         fontSize = 11.sp
                                     )
                                 }
                                 if (u.isBanned) {
-                                    Surface(color = AppColors.Error.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
+                                    Surface(color = ext.accentRed.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
                                         Text(
                                             "محظور",
-                                            color = AppColors.Error,
+                                            color = ext.accentRed,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -353,10 +426,10 @@ private fun AdminUsersTab(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { roleTarget = u }, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { roleTarget = u }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("الدور / التوثيق", fontSize = 12.sp, maxLines = 1)
                                 }
-                                OutlinedButton(onClick = { walletTarget = u }, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { walletTarget = u }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("الرصيد", fontSize = 12.sp, maxLines = 1)
                                 }
                                 OutlinedButton(
@@ -372,10 +445,11 @@ private fun AdminUsersTab(
                                         }
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = if (u.isBanned) AppColors.Success else AppColors.Error
-                                    )
+                                        contentColor = if (u.isBanned) AppColors.Success else ext.accentRed
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text(if (u.isBanned) "إلغاء الحظر" else "حظر", fontSize = 12.sp)
+                                    Text(if (u.isBanned) "إلغاء" else "حظر", fontSize = 12.sp)
                                 }
                             }
                         }
@@ -422,7 +496,7 @@ private fun AdminUsersTab(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.primary)
                 ) { Text("حفظ", color = Color.White) }
             },
             dismissButton = { TextButton(onClick = { roleTarget = null }) { Text("إلغاء") } }
@@ -438,7 +512,7 @@ private fun AdminUsersTab(
             title = { Text("تعديل محفظة ${target.name}", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("الرصيد الحالي: $currency${String.format("%.2f", target.walletBalance)}", color = AppColors.Primary)
+                    Text("الرصيد الحالي: $currency${String.format("%.2f", target.walletBalance)}", color = ext.primary)
                     OutlinedTextField(
                         value = amountStr,
                         onValueChange = { amountStr = it },
@@ -472,385 +546,10 @@ private fun AdminUsersTab(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.primary)
                 ) { Text("تطبيق", color = Color.White) }
             },
             dismissButton = { TextButton(onClick = { walletTarget = null }) { Text("إلغاء") } }
-        )
-    }
-}
-
-@Composable
-private fun AdminReportsTab(
-    viewModel: InfluxViewModel,
-    snackbar: SnackbarHostState
-) {
-    val ext = LocalInfluxColors.current
-    val scope = rememberCoroutineScope()
-    var reports by remember { mutableStateOf<List<ReportItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-
-    fun load() {
-        scope.launch {
-            isLoading = true
-            reports = viewModel.repo.adminListReports()
-            isLoading = false
-        }
-    }
-
-    LaunchedEffect(Unit) { load() }
-
-    if (isLoading) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AppColors.Primary)
-        }
-    } else if (reports.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("لا توجد بلاغات حالياً", color = ext.textSecondary)
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(reports, key = { it.id }) { rep ->
-                Surface(
-                    color = ext.cardBg,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("بلاغ من: ${rep.reporterName}", color = ext.textMain, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            val stCol = if (rep.status == "pending") AppColors.Warning else AppColors.Success
-                            Surface(color = stCol.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp)) {
-                                Text(rep.status, color = stCol, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
-                            }
-                        }
-                        Text("السبب: ${rep.reason}", color = AppColors.Error, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        if (!rep.postContent.isNullOrBlank()) {
-                            Surface(color = ext.divider.copy(alpha = 0.2f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Text(rep.postContent, color = ext.textMain, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp))
-                            }
-                        }
-                        if (rep.status == "pending") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            viewModel.repo.adminResolveReport(rep.id, "dismissed", null)
-                                            snackbar.showSnackbar("تم تجاهل البلاغ")
-                                            load()
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("تجاهل", fontSize = 12.sp) }
-
-                                if (rep.postId != null) {
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.repo.adminResolveReport(rep.id, "resolved", rep.postId)
-                                                snackbar.showSnackbar("تم حذف المنشور وإغلاق البلاغ")
-                                                viewModel.refreshFeed(isPullToRefresh = true)
-                                                load()
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Error),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("حذف المنشور", color = Color.White, fontSize = 12.sp) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminContentTab(
-    viewModel: InfluxViewModel,
-    snackbar: SnackbarHostState
-) {
-    val ext = LocalInfluxColors.current
-    val scope = rememberCoroutineScope()
-
-    var blogTitle by remember { mutableStateOf("") }
-    var blogCat by remember { mutableStateOf("أخبار") }
-    var blogBody by remember { mutableStateOf("") }
-
-    var pageTitle by remember { mutableStateOf("") }
-    var pageSlug by remember { mutableStateOf("") }
-    var pageBody by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("نشر خبر / مقال جديد", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(value = blogTitle, onValueChange = { blogTitle = it }, label = { Text("عنوان المقال") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = blogCat, onValueChange = { blogCat = it }, label = { Text("التصنيف") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = blogBody, onValueChange = { blogBody = it }, label = { Text("المحتوى") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                GradientPrimaryButton(
-                    text = "نشر المقال",
-                    enabled = blogTitle.isNotBlank() && blogBody.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            when (val res = viewModel.repo.adminPublishBlog(blogTitle.trim(), blogCat.trim(), blogBody.trim())) {
-                                is RepoResult.Success -> {
-                                    blogTitle = ""
-                                    blogBody = ""
-                                    viewModel.loadNewsTicker()
-                                    snackbar.showSnackbar("تم نشر المقال بنجاح")
-                                }
-                                is RepoResult.Error -> snackbar.showSnackbar(res.message)
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("إضافة / تعديل صفحة مخصصة", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(value = pageTitle, onValueChange = { pageTitle = it }, label = { Text("عنوان الصفحة") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = pageSlug, onValueChange = { pageSlug = it }, label = { Text("المعرف بالإنجليزية (مثال: about-us)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = pageBody, onValueChange = { pageBody = it }, label = { Text("محتوى الصفحة") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(
-                    enabled = pageTitle.isNotBlank() && pageSlug.isNotBlank() && pageBody.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            when (val res = viewModel.repo.adminSaveCustomPage(pageTitle.trim(), pageSlug.trim(), pageBody.trim())) {
-                                is RepoResult.Success -> {
-                                    pageTitle = ""
-                                    pageSlug = ""
-                                    pageBody = ""
-                                    viewModel.loadCustomPages()
-                                    snackbar.showSnackbar("تم حفظ الصفحة بنجاح")
-                                }
-                                is RepoResult.Error -> snackbar.showSnackbar(res.message)
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text("حفظ الصفحة")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AdminControlsTab(
-    viewModel: InfluxViewModel,
-    appControl: com.influx.app.data.models.AppControlModel?,
-    features: com.influx.app.data.models.FeatureFlags,
-    tickerEnabledInitial: Boolean,
-    tickerTextInitial: String,
-    currencyInitial: String,
-    snackbar: SnackbarHostState
-) {
-    val ext = LocalInfluxColors.current
-    val scope = rememberCoroutineScope()
-
-    var maintenance by remember(appControl) { mutableStateOf(appControl?.maintenanceMode ?: false) }
-    var maintenanceMsg by remember(appControl) { mutableStateOf(appControl?.maintenanceMessage ?: "") }
-    var agoraAppId by remember(appControl) { mutableStateOf(appControl?.agoraAppId ?: "") }
-    var tickerEnabled by remember(tickerEnabledInitial) { mutableStateOf(tickerEnabledInitial) }
-    var tickerText by remember(tickerTextInitial) { mutableStateOf(tickerTextInitial) }
-    var currency by remember(currencyInitial) { mutableStateOf(currencyInitial) }
-
-    var liveStreaming by remember(features) { mutableStateOf(features.liveStreaming) }
-    var groupsSystem by remember(features) { mutableStateOf(features.groupsSystem) }
-    var marketplaceSystem by remember(features) { mutableStateOf(features.marketplaceSystem) }
-    var pagesSystem by remember(features) { mutableStateOf(features.pagesSystem) }
-    var creatorCampaigns by remember(features) { mutableStateOf(features.creatorCampaigns) }
-    var watchSystem by remember(features) { mutableStateOf(features.watchSystem) }
-    var chatSystem by remember(features) { mutableStateOf(features.chatSystem) }
-    var walletSystem by remember(features) { mutableStateOf(features.walletSystem) }
-    var badgeSystem by remember(features) { mutableStateOf(features.badgeSystem) }
-    var blogsSystem by remember(features) { mutableStateOf(features.blogsSystem) }
-    var eventsSystem by remember(features) { mutableStateOf(features.eventsSystem) }
-    var forumSystem by remember(features) { mutableStateOf(features.forumSystem) }
-    var threadsSystem by remember(features) { mutableStateOf(features.threadsSystem) }
-    var isSaving by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("البث المباشر والمكالمات (Agora RTC)", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(
-                    "أدخل Agora App ID لتفعيل مكالمات الصوت والفيديو والبث المباشر الحقيقي لجميع المستخدمين.",
-                    color = ext.textSecondary,
-                    fontSize = 12.sp
-                )
-                OutlinedTextField(
-                    value = agoraAppId,
-                    onValueChange = { agoraAppId = it },
-                    label = { Text("Agora App ID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("admin_agora_input")
-                )
-            }
-        }
-
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("الصيانة والشريط الإخباري والعملة", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                SwitchRow("وضع الصيانة", maintenance) { maintenance = it }
-                OutlinedTextField(
-                    value = maintenanceMsg,
-                    onValueChange = { maintenanceMsg = it },
-                    label = { Text("رسالة الصيانة") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HorizontalDivider(color = ext.divider)
-                SwitchRow("تفعيل الشريط الإخباري", tickerEnabled) { tickerEnabled = it }
-                OutlinedTextField(
-                    value = tickerText,
-                    onValueChange = { tickerText = it },
-                    label = { Text("نص الشريط الإخباري") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = currency,
-                    onValueChange = { currency = it },
-                    label = { Text("رمز العملة") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        Surface(
-            color = ext.cardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, ext.divider, RoundedCornerShape(16.dp))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("تفعيل وتعطيل أقسام التطبيق", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                SwitchRow("البث المباشر", liveStreaming) { liveStreaming = it }
-                SwitchRow("المجموعات", groupsSystem) { groupsSystem = it }
-                SwitchRow("المتجر", marketplaceSystem) { marketplaceSystem = it }
-                SwitchRow("الصفحات والأعمال", pagesSystem) { pagesSystem = it }
-                SwitchRow("حملات المبدعين", creatorCampaigns) { creatorCampaigns = it }
-                SwitchRow("فيديوهات Watch", watchSystem) { watchSystem = it }
-                SwitchRow("الدردشة والمكالمات", chatSystem) { chatSystem = it }
-                SwitchRow("المحفظة", walletSystem) { walletSystem = it }
-                SwitchRow("متجر الشارات", badgeSystem) { badgeSystem = it }
-                SwitchRow("المدونة والأخبار", blogsSystem) { blogsSystem = it }
-                SwitchRow("الفعاليات", eventsSystem) { eventsSystem = it }
-                SwitchRow("المنتدى", forumSystem) { forumSystem = it }
-                SwitchRow("المواضيع القصيرة", threadsSystem) { threadsSystem = it }
-            }
-        }
-
-        GradientPrimaryButton(
-            text = "حفظ كافة الإعدادات",
-            isLoading = isSaving,
-            onClick = {
-                scope.launch {
-                    isSaving = true
-                    val flags = JSONObject().apply {
-                        put("live_streaming", liveStreaming)
-                        put("groups_system", groupsSystem)
-                        put("marketplace_system", marketplaceSystem)
-                        put("pages_system", pagesSystem)
-                        put("creator_campaigns", creatorCampaigns)
-                        put("watch_system", watchSystem)
-                        put("chat_system", chatSystem)
-                        put("news_ticker", tickerEnabled)
-                        put("country_filter", features.countryFilter)
-                        put("wallet_system", walletSystem)
-                        put("badge_system", badgeSystem)
-                        put("blogs_system", blogsSystem)
-                        put("events_system", eventsSystem)
-                        put("memories_system", features.memoriesSystem)
-                        put("common_things_system", features.commonThingsSystem)
-                        put("saved_posts_system", features.savedPostsSystem)
-                        put("forum_system", forumSystem)
-                        put("threads_system", threadsSystem)
-                        put("fan_page_jobs_system", features.fanPageJobsSystem)
-                    }
-                    when (
-                        val res = viewModel.repo.adminUpdateAppSettings(
-                            maintenanceMode = maintenance,
-                            maintenanceMessage = maintenanceMsg.trim(),
-                            agoraAppId = agoraAppId.trim(),
-                            tickerEnabled = tickerEnabled,
-                            tickerText = tickerText.trim(),
-                            currencySymbol = currency.trim().ifBlank { "$" },
-                            featureFlagsJson = flags
-                        )
-                    ) {
-                        is RepoResult.Success -> {
-                            viewModel.refreshAppSettings()
-                            viewModel.loadNewsTicker()
-                            snackbar.showSnackbar("تم حفظ وتطبيق الإعدادات بنجاح!")
-                        }
-                        is RepoResult.Error -> snackbar.showSnackbar(res.message)
-                    }
-                    isSaving = false
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_save_controls_button")
-        )
-    }
-}
-
-@Composable
-private fun SwitchRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val ext = LocalInfluxColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, color = ext.textMain, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = AppColors.Primary)
         )
     }
 }

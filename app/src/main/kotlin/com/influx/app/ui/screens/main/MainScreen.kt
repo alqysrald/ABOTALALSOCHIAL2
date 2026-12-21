@@ -22,10 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.influx.app.config.AppConfig
 import com.influx.app.l10n.AppStrings
+import com.influx.app.ui.components.BrandTricolorStrip
 import com.influx.app.ui.components.CountryPickerSheet
 import com.influx.app.ui.components.NewsTickerBar
 import com.influx.app.ui.navigation.InfluxRoutes
 import com.influx.app.ui.theme.AppColors
+import com.influx.app.ui.theme.LocalBrandTheme
 import com.influx.app.ui.theme.LocalInfluxColors
 import com.influx.app.ui.viewmodel.InfluxViewModel
 import kotlinx.coroutines.launch
@@ -54,6 +56,7 @@ fun MainScreen(
     groupsContent: @Composable () -> Unit
 ) {
     val ext = LocalInfluxColors.current
+    val brandTheme = LocalBrandTheme.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
@@ -131,14 +134,22 @@ fun MainScreen(
                         }
 
                         Text(
-                            text = AppConfig.APP_NAME,
-                            color = AppColors.BrandBlue,
-                            fontSize = 26.sp,
+                            text = brandTheme.appName.ifBlank { AppConfig.APP_NAME },
+                            color = ext.primary,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.Black,
-                            letterSpacing = (-0.8).sp,
+                            letterSpacing = (-0.6).sp,
                             modifier = Modifier.weight(1f)
                         )
 
+                        if (features.reelsSystem) {
+                            HeaderActionCircle(
+                                icon = Icons.Filled.VideoLibrary,
+                                description = "ريلز",
+                                testTag = "header_reels_button",
+                                onClick = { onNavigate(InfluxRoutes.REELS) }
+                            )
+                        }
                         if (features.marketplaceSystem) {
                             HeaderActionCircle(
                                 icon = Icons.Filled.ShoppingBag,
@@ -174,17 +185,17 @@ fun MainScreen(
                     TabRow(
                         selectedTabIndex = safeTabIdx,
                         containerColor = ext.cardBg,
-                        contentColor = AppColors.BrandBlue,
+                        contentColor = ext.primary,
                         indicator = { tabPositions ->
                             if (safeTabIdx < tabPositions.size) {
                                 TabRowDefaults.SecondaryIndicator(
                                     modifier = Modifier.tabIndicatorOffset(tabPositions[safeTabIdx]),
                                     height = 3.dp,
-                                    color = AppColors.BrandBlue
+                                    color = ext.primary
                                 )
                             }
                         },
-                        divider = { HorizontalDivider(color = ext.divider) }
+                        divider = { BrandTricolorStrip(height = 2.dp) }
                     ) {
                         activeTabs.forEachIndexed { index, kind ->
                             val selected = index == safeTabIdx
@@ -197,7 +208,7 @@ fun MainScreen(
                                         Icon(
                                             imageVector = kind.icon,
                                             contentDescription = AppStrings.tr(kind.labelKey),
-                                            tint = if (selected) AppColors.BrandBlue else ext.textSecondary.copy(alpha = 0.7f),
+                                            tint = if (selected) ext.primary else ext.textSecondary.copy(alpha = 0.7f),
                                             modifier = Modifier.size(24.dp)
                                         )
                                         if (kind == MainTabKind.NOTIFICATIONS && unreadNotifCount > 0) {
@@ -265,6 +276,16 @@ fun MainScreen(
                 CreateSheetItem(Icons.Filled.CameraAlt, AppStrings.tr("add_story"), AppStrings.tr("share_photo_video_disappears")) {
                     showCreateSheet = false
                     onNavigate(InfluxRoutes.CREATE_STORY)
+                }
+                if (features.reelsSystem) {
+                    CreateSheetItem(Icons.Filled.VideoLibrary, "إنشاء ريلز", "شارك فيديو قصير بتمرير سلس") {
+                        showCreateSheet = false
+                        onNavigate(InfluxRoutes.createPost(mode = "reel"))
+                    }
+                    CreateSheetItem(Icons.Filled.PlayCircle, "عرض الريلز", "شاهد فيديوهات الريلز الرائجة") {
+                        showCreateSheet = false
+                        onNavigate(InfluxRoutes.REELS)
+                    }
                 }
                 if (features.liveStreaming) {
                     CreateSheetItem(Icons.Filled.Videocam, "🔴 ${AppStrings.tr("go_live")}", AppStrings.tr("go_live_subtitle")) {
@@ -386,10 +407,10 @@ private fun CreateSheetItem(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(AppColors.Primary.copy(alpha = 0.12f)),
+                .background(ext.primary.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = AppColors.Primary, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = ext.primary, modifier = Modifier.size(24.dp))
         }
         Spacer(modifier = Modifier.width(14.dp))
         Column {

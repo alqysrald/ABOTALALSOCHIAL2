@@ -29,10 +29,12 @@ import com.influx.app.data.models.FeatureFlags
 import com.influx.app.data.models.UserModel
 import com.influx.app.l10n.AppLanguage
 import com.influx.app.l10n.AppStrings
+import com.influx.app.ui.components.AnimatedBrandWaveHeader
 import com.influx.app.ui.components.CustomAvatar
 import com.influx.app.ui.components.LanguagePickerSheet
 import com.influx.app.ui.navigation.InfluxRoutes
 import com.influx.app.ui.theme.AppColors
+import com.influx.app.ui.theme.LocalBrandTheme
 import com.influx.app.ui.theme.LocalInfluxColors
 
 @Composable
@@ -50,6 +52,7 @@ fun AppDrawerContent(
     onCloseDrawer: () -> Unit
 ) {
     val ext = LocalInfluxColors.current
+    val brandTheme = LocalBrandTheme.current
     var showLanguageSheet by remember { mutableStateOf(false) }
     val isDark = themeMode == "dark" || ext.isDark
 
@@ -57,45 +60,48 @@ fun AppDrawerContent(
         drawerContainerColor = MaterialTheme.colorScheme.background,
         modifier = Modifier.widthIn(max = 310.dp)
     ) {
-        // Header matching Flutter AppDrawer
-        Column(
+        // Branded animated wave header
+        AnimatedBrandWaveHeader(
+            height = 178.dp,
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(bottomEnd = 30.dp))
-                .background(AppColors.Primary.copy(alpha = 0.1f))
+                .clip(RoundedCornerShape(bottomEnd = 28.dp))
                 .clickable {
                     onCloseDrawer()
                     onNavigate(InfluxRoutes.profile(user?.id ?: 0))
                 }
-                .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 24.dp)
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(74.dp)
-                    .clip(CircleShape)
-                    .border(3.dp, AppColors.Primary, CircleShape)
-                    .padding(3.dp)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 22.dp, vertical = 20.dp)
             ) {
-                CustomAvatar(
-                    imageUrl = user?.avatarFullUrl,
-                    name = user?.name ?: "User",
-                    size = 68.dp
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .border(2.5.dp, Color.White, CircleShape)
+                        .padding(2.dp)
+                ) {
+                    CustomAvatar(
+                        imageUrl = user?.avatarFullUrl,
+                        name = user?.name ?: "User",
+                        size = 64.dp
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = user?.name ?: AppStrings.tr("guest_user"),
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${brandTheme.appName} • ${user?.email ?: AppStrings.tr("connect_with_world")}",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 12.sp
                 )
             }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = user?.name ?: AppStrings.tr("guest_user"),
-                color = AppColors.Primary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = user?.email ?: AppStrings.tr("connect_with_world"),
-                color = ext.textMain.copy(alpha = 0.8f),
-                fontSize = 13.sp
-            )
         }
 
         LazyColumn(
@@ -122,6 +128,12 @@ fun AppDrawerContent(
                 DrawerRow(Icons.Filled.Call, AppStrings.tr("call_logs"), "drawer_call_logs") {
                     onCloseDrawer()
                     onNavigate(InfluxRoutes.CALL_LOGS)
+                }
+                if (features.reelsSystem) {
+                    DrawerRow(Icons.Filled.VideoLibrary, "فيديوهات الريلز", "drawer_reels", tint = ext.accentRed) {
+                        onCloseDrawer()
+                        onNavigate(InfluxRoutes.REELS)
+                    }
                 }
                 if (features.liveStreaming) {
                     DrawerRow(Icons.Filled.LiveTv, "🔴 ${AppStrings.tr("live_streams")}", "drawer_live") {

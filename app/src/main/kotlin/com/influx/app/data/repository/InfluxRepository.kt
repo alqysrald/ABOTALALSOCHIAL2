@@ -132,7 +132,7 @@ class InfluxRepository(
         return NewsTickerState(
             enabled = row.optBool("news_ticker_enabled", true),
             type = if (blogItems.isNotEmpty() && (row.optStr("news_ticker_text").isNullOrBlank())) "blogs" else "custom",
-            text = row.optStr("news_ticker_text") ?: "مرحباً بكم في منصة أبوطلال",
+            text = row.optStr("news_ticker_text") ?: "مرحباً بكم في منصة ABOTALAL",
             link = row.optStr("news_ticker_link") ?: "",
             blogItems = blogItems
         )
@@ -312,19 +312,26 @@ class InfluxRepository(
 
     // ---- Feed & Hashtags & Stories & Watch ----
 
-    suspend fun getFeed(page: Int = 1, country: String = "all"): RepoResult<FeedPageResult> {
+    suspend fun getFeed(
+        page: Int = 1,
+        country: String = "all",
+        sortMode: com.influx.app.data.ranking.FeedSortMode = com.influx.app.data.ranking.FeedSortMode.TOP
+    ): RepoResult<FeedPageResult> {
         val myId = ensureProfileId()
-        val pageSize = 15
+        val pageSize = 20
         val offset = (page - 1) * pageSize
 
         val params = mutableListOf(
-            "select" to "*,user:profiles(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
+            "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
             "order" to "is_pinned.desc,created_at.desc",
             "limit" to pageSize.toString(),
             "offset" to offset.toString()
         )
         if (country != "all" && country.isNotBlank()) {
             params.add("country" to "eq.$country")
+        }
+        if (sortMode == com.influx.app.data.ranking.FeedSortMode.REELS) {
+            params.add("post_type" to "in.(reel,video)")
         }
 
         val postsRes = supabase.select("posts", params)
@@ -335,26 +342,45 @@ class InfluxRepository(
         val rawPosts = parsePostList(postsRes.jsonArray)
         val hiddenIds = if (myId > 0) fetchHiddenPostIds(myId) else emptySet()
         val filtered = rawPosts.filterNot { it.id in hiddenIds }
-        val posts = hydratePostsForUser(filtered, myId)
+        val hydrated = hydratePostsForUser(filtered, myId)
+        val friendIds = if (myId > 0) fetchAcceptedFriendIds(myId) else emptySet()
+        val rankedPosts = com.influx.app.data.ranking.FeedRanker.rankPosts(
+            posts = hydrated,
+            currentUserId = myId,
+            currentCountry = country,
+            friendIds = friendIds,
+            mode = sortMode
+        )
 
         var stories = emptyList<StoryGroup>()
         var lives = emptyList<LiveStreamModel>()
         var suggestedUsers = emptyList<UserModel>()
-        var suggestedGroups = emptyList<GroupModel>()
+        var reels = emptyList<PostModel>()
+        var ads = emptyList<AdModel>()
 
         if (page == 1) {
             stories = fetchActiveStories(myId)
             lives = getActiveLiveStreams()
-            suggestedUsers = getFriendSuggestions().take(6)
-            suggestedGroups = fetchSuggestedGroups(myId).take(5)
+            suggestedUsers = getFriendSuggestions().take(8)
+            reels = getReelsFeed(limit = 10)
+            ads = fetchFeedAds()
+        } else {
+            ads = fetchFeedAds()
         }
 
-        val items = buildFeedItems(posts, lives, suggestedUsers, suggestedGroups, page)
+        val items = com.influx.app.data.ranking.FeedRanker.buildFeedStream(
+            rankedPosts = rankedPosts,
+            reels = reels,
+            suggestedUsers = suggestedUsers,
+            liveStreams = lives,
+            ads = ads,
+            page = page
+        )
         val hasMore = rawPosts.size >= pageSize
 
         return RepoResult.Success(
             FeedPageResult(
-                posts = posts,
+                posts = rankedPosts,
                 items = items,
                 stories = stories,
                 liveStreams = lives,
@@ -362,6 +388,87 @@ class InfluxRepository(
                 currentPage = page
             )
         )
+    }
+
+    suspend fun getReelsFeed(page: Int = 1, limit: Int = 20): List<PostModel> {
+        val myId = ensureProfileId()
+        val offset = (page - 1) * limit
+        val res = supabase.select(
+            "posts",
+            listOf(
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
+                "or" to "(post_type.eq.reel,post_type.eq.video)",
+                "order" to "created_at.desc",
+                "limit" to limit.toString(),
+                "offset" to offset.toString()
+            )
+        )
+        if (!res.isSuccess) return emptyList()
+        val raw = parsePostList(res.jsonArray)
+        // Prioritize explicit reels, then videos or YouTube Shorts
+        val sorted = raw.sortedWith(
+            compareByDescending<PostModel> { it.postType == "reel" }
+                .thenByDescending { it.viewsCount + it.likesCount * 2 }
+        )
+        return hydratePostsForUser(sorted, myId)
+    }
+
+    private suspend fun fetchAcceptedFriendIds(myId: Int): Set<Int> {
+        val res = supabase.select(
+            "friendships",
+            listOf(
+                "status" to "eq.accepted",
+                "or" to "(sender_id.eq.$myId,receiver_id.eq.$myId)",
+                "select" to "sender_id,receiver_id"
+            )
+        )
+        val arr = res.jsonArray ?: return emptySet()
+        val out = mutableSetOf<Int>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val s = o.optIntSafe("sender_id")
+            val r = o.optIntSafe("receiver_id")
+            if (s > 0 && s != myId) out.add(s)
+            if (r > 0 && r != myId) out.add(r)
+        }
+        return out
+    }
+
+    private suspend fun fetchFeedAds(): List<AdModel> {
+        val res = supabase.select(
+            "campaigns",
+            listOf(
+                "status" to "eq.active",
+                "select" to "*,user:profiles!campaigns_user_id_fkey(id,name,avatar)",
+                "order" to "created_at.desc",
+                "limit" to "5"
+            )
+        )
+        val arr = res.jsonArray ?: return emptyList()
+        val out = mutableListOf<AdModel>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val u = obj.optJSONObject("user")
+            val directMedia = obj.optStr("media_url") ?: obj.optStr("image_url")
+            out.add(
+                AdModel(
+                    id = obj.optIntSafe("id"),
+                    title = obj.optStr("title") ?: "إعلان ممول",
+                    description = obj.optStr("description"),
+                    imageUrl = directMedia?.let { com.influx.app.utils.UrlUtils.getFullUrl(it) },
+                    targetUrl = obj.optStr("target_url"),
+                    advertiserName = obj.optStr("brand_name") ?: u?.optStr("name") ?: "إعلان ممول",
+                    ctaText = obj.optStr("cta_text") ?: "اعرف المزيد",
+                    placement = obj.optStr("placement") ?: "feed"
+                )
+            )
+        }
+        return out
+    }
+
+    fun extractMentions(text: String): List<String> {
+        val regex = Regex("@([\\p{L}\\p{N}_.]{2,40})")
+        return regex.findAll(text).map { it.groupValues[1].lowercase() }.distinct().toList()
     }
 
     suspend fun getPostsByHashtag(tag: String, page: Int = 1): RepoResult<Pair<List<PostModel>, Boolean>> {
@@ -372,7 +479,7 @@ class InfluxRepository(
         val res = supabase.select(
             "posts",
             listOf(
-                "select" to "*,user:profiles(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
                 "hashtags" to "cs.{\"$cleanTag\"}",
                 "order" to "created_at.desc",
                 "limit" to pageSize.toString(),
@@ -461,7 +568,7 @@ class InfluxRepository(
         val res = supabase.select(
             "stories",
             listOf(
-                "select" to "*,user:profiles(*)",
+                "select" to "*,user:profiles!stories_user_id_fkey(*)",
                 "expires_at" to "gt.$nowIso",
                 "order" to "created_at.desc",
                 "limit" to "50"
@@ -543,14 +650,16 @@ class InfluxRepository(
         fanPageSlug: String? = null,
         taggedUserIds: List<Int> = emptyList(),
         linkMetadata: LinkMetadata? = null,
-        mediaUris: List<Uri> = emptyList()
+        mediaUris: List<Uri> = emptyList(),
+        isReel: Boolean = false,
+        youtubeUrl: String? = null
     ): RepoResult<PostModel> {
         val myId = ensureProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول أولاً")
 
         val uploadedMedia = mutableListOf<Pair<String, String>>()
         for (uri in mediaUris) {
-            val uploadRes = supabase.uploadUri(context, uri, "posts/$myId")
+            val uploadRes = supabase.uploadUri(context, uri, if (isReel) "reels/$myId" else "posts/$myId")
             uploadRes.onSuccess { uploadedMedia.add(it) }
                 .onFailure { return RepoResult.Error(it.message ?: "فشل رفع الوسائط") }
         }
@@ -561,9 +670,19 @@ class InfluxRepository(
             fanPageId = fpRes.jsonArray?.optJSONObject(0)?.optIntSafe("id")?.takeIf { it > 0 }
         }
 
-        val hashtags = extractHashtags(content)
+        val resolvedYoutube = youtubeUrl?.trim()?.takeIf { it.isNotBlank() }
+            ?: com.influx.app.ui.components.YouTubeHelper.extractFirstYouTubeUrl(content)
+        val finalContent = if (!youtubeUrl.isNullOrBlank() && !content.contains(youtubeUrl.trim())) {
+            listOf(content.trim(), youtubeUrl.trim()).filter { it.isNotBlank() }.joinToString("\n")
+        } else content
+
+        val hashtags = extractHashtags(finalContent)
+        val mentions = extractMentions(finalContent)
         val postType = when {
+            isReel -> "reel"
             uploadedMedia.any { it.second == "video" } -> "video"
+            !resolvedYoutube.isNullOrBlank() && com.influx.app.ui.components.YouTubeHelper.isShortUrl(resolvedYoutube) -> "reel"
+            !resolvedYoutube.isNullOrBlank() -> "video"
             uploadedMedia.isNotEmpty() -> "image"
             !backgroundColor.isNullOrBlank() -> "color"
             linkMetadata != null -> "link"
@@ -577,7 +696,7 @@ class InfluxRepository(
 
         val body = JSONObject().apply {
             put("user_id", myId)
-            put("content", content)
+            put("content", finalContent)
             put("post_type", postType)
             put("privacy", privacy)
             put("country", country)
@@ -594,6 +713,11 @@ class InfluxRepository(
                 put("link_title", linkMetadata.title)
                 put("link_description", linkMetadata.description)
                 put("link_image", linkMetadata.imageUrl)
+            } else if (!resolvedYoutube.isNullOrBlank()) {
+                val ytId = com.influx.app.ui.components.YouTubeHelper.extractVideoId(resolvedYoutube)
+                put("link_url", resolvedYoutube)
+                put("link_title", "YouTube Video")
+                if (ytId != null) put("link_image", com.influx.app.ui.components.YouTubeHelper.thumbnailUrl(ytId))
             }
         }
 
@@ -618,9 +742,11 @@ class InfluxRepository(
         val userObj = prefs.getCachedUserJson()?.let { runCatching { JSONObject(it) }.getOrNull() }
         val model = PostModel.fromJson(createdRow).copy(
             media = mediaModels,
-            user = userObj?.let { UserModel.fromJson(it) }
+            user = userObj?.let { UserModel.fromJson(it) },
+            youtubeUrl = resolvedYoutube,
+            mentions = mentions
         )
-        return RepoResult.Success(model, "تم النشر بنجاح")
+        return RepoResult.Success(model, if (isReel) "تم نشر الريلز بنجاح!" else "تم النشر بنجاح")
     }
 
     suspend fun createPost(
@@ -754,7 +880,7 @@ class InfluxRepository(
             "posts",
             listOf(
                 "id" to "eq.$postId",
-                "select" to "*,user:profiles(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
                 "limit" to "1"
             )
         )
@@ -979,7 +1105,7 @@ class InfluxRepository(
             "post_media",
             listOf(
                 "media_type" to "eq.video",
-                "select" to "id,media_url,post:posts(*,user:profiles(*),media:post_media(*))",
+                "select" to "id,media_url,post:posts(*,user:profiles!posts_user_id_fkey(*),media:post_media(*))",
                 "order" to "created_at.desc",
                 "limit" to pageSize.toString(),
                 "offset" to offset.toString()
@@ -1048,7 +1174,7 @@ class InfluxRepository(
             "posts",
             listOf(
                 "user_id" to "eq.$userId",
-                "select" to "*,user:profiles(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*),group:groups(id,name,slug),fan_page:fan_pages(id,name,slug)",
                 "order" to "is_pinned.desc,created_at.desc",
                 "limit" to pageSize.toString(),
                 "offset" to ((page - 1) * pageSize).toString()
@@ -1277,7 +1403,7 @@ class InfluxRepository(
         val pRes = supabase.select(
             "posts",
             listOf(
-                "select" to "*,user:profiles(*),media:post_media(*)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*)",
                 "or" to "(content.ilike.*$clean*,hashtags.cs.{\"${clean.lowercase()}\"})",
                 "order" to "created_at.desc",
                 "limit" to "20"
@@ -1321,7 +1447,7 @@ class InfluxRepository(
             "posts",
             listOf(
                 "user_id" to "eq.$userId",
-                "select" to "*,user:profiles(*),media:post_media(*)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*)",
                 "order" to "created_at.desc",
                 "limit" to "50"
             )
@@ -1521,5 +1647,197 @@ class InfluxRepository(
         val body = JSONObject().put("title", title).put("slug", cleanSlug).put("content", content)
         val res = supabase.upsert("custom_pages", body, onConflict = "slug")
         return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل حفظ الصفحة")
+    }
+
+    suspend fun adminDeleteCustomPage(id: Int): RepoResult<Boolean> {
+        val res = supabase.delete("custom_pages", listOf("id" to "eq.$id"))
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل حذف الصفحة")
+    }
+
+    suspend fun adminSaveAppNameAndBrand(
+        appName: String,
+        maintenanceMode: Boolean,
+        maintenanceMessage: String,
+        agoraAppId: String,
+        tickerEnabled: Boolean,
+        tickerText: String,
+        currencySymbol: String,
+        featureFlags: FeatureFlags,
+        brandConfig: BrandConfig
+    ): RepoResult<Boolean> {
+        val flagsWithBrand = featureFlags.toJson(preserveBrand = brandConfig.toJson())
+        val body = JSONObject().apply {
+            put("app_name", appName.trim().ifBlank { "ABOTALAL" })
+            put("maintenance_mode", maintenanceMode)
+            put("maintenance_message", maintenanceMessage)
+            put("agora_app_id", agoraAppId.trim())
+            put("news_ticker_enabled", tickerEnabled)
+            put("news_ticker_text", tickerText)
+            put("currency_symbol", currencySymbol)
+            put("feature_flags", flagsWithBrand)
+            put("updated_at", Instant.now().toString())
+        }
+        val res = supabase.update("app_settings", listOf("id" to "eq.1"), body)
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل حفظ الهوية والإعدادات")
+    }
+
+    suspend fun adminSaveLiveKitSecret(secret: String): RepoResult<Boolean> {
+        if (secret.isBlank()) return RepoResult.Error("يرجى إدخال المفتاح السري")
+        val res = supabase.upsert(
+            "app_admin_secrets",
+            JSONObject().put("key_name", "livekit_api_secret").put("key_value", secret.trim()),
+            onConflict = "key_name"
+        )
+        return if (res.isSuccess) {
+            RepoResult.Success(true)
+        } else {
+            RepoResult.Error("قم بتشغيل ملف supabase_schema_v2_upgrade.sql لحفظ الأسرار في جدول app_admin_secrets المحمي (${res.errorMessage ?: ""})")
+        }
+    }
+
+    suspend fun testLiveKitConnection(wsUrl: String): LiveKitTestResult = withContext(Dispatchers.IO) {
+        val clean = wsUrl.trim()
+        if (clean.isBlank()) {
+            return@withContext LiveKitTestResult(false, 0, 0, "يرجى إدخال رابط LiveKit أولاً")
+        }
+        val httpUrl = clean
+            .replaceFirst(Regex("^wss://", RegexOption.IGNORE_CASE), "https://")
+            .replaceFirst(Regex("^ws://", RegexOption.IGNORE_CASE), "http://")
+        val start = System.currentTimeMillis()
+        return@withContext try {
+            val conn = (java.net.URL(httpUrl).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 6000
+                readTimeout = 6000
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            val latency = System.currentTimeMillis() - start
+            conn.disconnect()
+            val ok = code in 200..499
+            LiveKitTestResult(
+                reachable = ok,
+                httpCode = code,
+                latencyMs = latency,
+                message = if (ok) "متصل بخادم LiveKit بنجاح (HTTP $code • ${latency}ms)"
+                else "تعذر الوصول للخادم (HTTP $code)"
+            )
+        } catch (e: Exception) {
+            val latency = System.currentTimeMillis() - start
+            LiveKitTestResult(false, 0, latency, "فشل الاتصال: ${e.localizedMessage ?: "تحقق من الرابط"}")
+        }
+    }
+
+    suspend fun adminUploadAsset(context: Context, uri: Uri, folder: String): RepoResult<String> {
+        val res = supabase.uploadUri(context, uri, folder)
+        return res.fold(
+            onSuccess = { (url, _) -> RepoResult.Success(url) },
+            onFailure = { RepoResult.Error(it.message ?: "فشل رفع الملف") }
+        )
+    }
+
+    suspend fun adminGetWalletOverview(currencySymbol: String = "$"): AdminWalletOverview {
+        val usersRes = supabase.select("profiles", listOf("select" to "wallet_balance"))
+        var totalBalance = 0.0
+        usersRes.jsonArray?.let { arr ->
+            for (i in 0 until arr.length()) {
+                totalBalance += arr.optJSONObject(i)?.optDoubleSafe("wallet_balance") ?: 0.0
+            }
+        }
+        val logsRes = supabase.select("wallet_logs", listOf("select" to "type,amount"))
+        var credits = 0.0
+        var debits = 0.0
+        logsRes.jsonArray?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val amt = obj.optDoubleSafe("amount")
+                if (obj.optStr("type") == "credit") credits += amt else debits += amt
+            }
+        }
+        val depRes = supabase.select("deposit_requests", listOf("status" to "eq.pending", "select" to "amount"))
+        var pendingCnt = 0
+        var pendingAmt = 0.0
+        depRes.jsonArray?.let { arr ->
+            pendingCnt = arr.length()
+            for (i in 0 until arr.length()) {
+                pendingAmt += arr.optJSONObject(i)?.optDoubleSafe("amount") ?: 0.0
+            }
+        }
+        return AdminWalletOverview(
+            totalBalance = totalBalance,
+            totalCredits = credits,
+            totalDebits = debits,
+            pendingDepositsCount = pendingCnt,
+            pendingDepositsAmount = pendingAmt,
+            currencySymbol = currencySymbol
+        )
+    }
+
+    suspend fun adminListAllWalletLogs(): List<AdminWalletLogRow> {
+        val res = supabase.select(
+            "wallet_logs",
+            listOf(
+                "select" to "*,user:profiles(id,name)",
+                "order" to "created_at.desc",
+                "limit" to "60"
+            )
+        )
+        val arr = res.jsonArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(AdminWalletLogRow.fromJson(it)) }
+        }
+    }
+
+    suspend fun adminListDepositRequests(): List<DepositRequestItem> {
+        val res = supabase.select(
+            "deposit_requests",
+            listOf(
+                "select" to "*,user:profiles(id,name,avatar)",
+                "order" to "created_at.desc",
+                "limit" to "50"
+            )
+        )
+        val arr = res.jsonArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(DepositRequestItem.fromJson(it)) }
+        }
+    }
+
+    suspend fun adminReviewDeposit(req: DepositRequestItem, approve: Boolean): RepoResult<Boolean> {
+        val newStatus = if (approve) "completed" else "rejected"
+        val upd = supabase.update(
+            "deposit_requests",
+            listOf("id" to "eq.${req.id}"),
+            JSONObject().put("status", newStatus)
+        )
+        if (!upd.isSuccess) return RepoResult.Error(upd.errorMessage ?: "فشل تحديث الطلب")
+        if (approve && req.amount > 0) {
+            return adminAdjustWallet(req.userId, req.amount, "شحن رصيد موافق عليه (${req.gateway})")
+        }
+        return RepoResult.Success(true)
+    }
+
+    suspend fun adminListAllCampaigns(): List<CampaignModel> {
+        val res = supabase.select(
+            "campaigns",
+            listOf(
+                "select" to "*,user:profiles(id,name,username,avatar)",
+                "order" to "created_at.desc",
+                "limit" to "50"
+            )
+        )
+        val arr = res.jsonArray ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(CampaignModel.fromJson(it)) }
+        }
+    }
+
+    suspend fun adminUpdateCampaignStatus(campaignId: Int, status: String): RepoResult<Boolean> {
+        val res = supabase.update("campaigns", listOf("id" to "eq.$campaignId"), JSONObject().put("status", status))
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل تحديث الحالة")
+    }
+
+    suspend fun adminDeleteCampaign(campaignId: Int): RepoResult<Boolean> {
+        val res = supabase.delete("campaigns", listOf("id" to "eq.$campaignId"))
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل حذف الحملة")
     }
 }

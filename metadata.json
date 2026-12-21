@@ -1,6 +1,6 @@
 {
-  "name": "أبوطلال",
-  "description": "منصة أبوطلال للتواصل الاجتماعي وصناع المحتوى والبث المباشر والمحادثات والمتجر ولوحة تحكم المبدع والمسؤول المرتبطة بـ Supabase.",
+  "name": "ABOTALAL",
+  "description": "منصة ABOTALAL للتواصل الاجتماعي وصناع المحتوى والريلز والبث المباشر والمحادثات والمتجر والحملات الإعلانية ولوحة تحكم المبدع والمسؤول المرتبطة بـ Supabase.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

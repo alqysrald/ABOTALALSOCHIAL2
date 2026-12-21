@@ -68,7 +68,7 @@ class ModulesRepository(
         val pRes = supabase.select(
             "posts",
             listOf(
-                "select" to "*,user:profiles(*),media:post_media(*)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*)",
                 "order" to "likes_count.desc,created_at.desc",
                 "limit" to "8"
             )
@@ -148,6 +148,99 @@ class ModulesRepository(
         return RepoResult.Success(CampaignModel.fromJson(row))
     }
 
+    suspend fun createRichCampaign(
+        context: android.content.Context,
+        title: String,
+        brandName: String,
+        description: String,
+        niche: String,
+        type: String,
+        objective: String,
+        placement: String,
+        budgetTotal: Double?,
+        dailyBudget: Double?,
+        durationDays: Int,
+        targetCountry: String,
+        ctaText: String,
+        targetUrl: String,
+        mediaUri: android.net.Uri?
+    ): RepoResult<CampaignModel> {
+        val myId = myProfileId()
+        if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+
+        var uploadedMediaUrl: String? = null
+        var uploadedMediaType = "none"
+        if (mediaUri != null) {
+            val up = supabase.uploadUri(context, mediaUri, "campaigns/$myId")
+            up.onSuccess { (url, mType) ->
+                uploadedMediaUrl = url
+                uploadedMediaType = mType
+            }.onFailure {
+                return RepoResult.Error(it.message ?: "فشل رفع تصميم الإعلان")
+            }
+        }
+
+        val richBody = JSONObject().apply {
+            put("user_id", myId)
+            put("title", title)
+            put("brand_name", brandName)
+            put("type", type)
+            put("niche", niche)
+            put("description", description)
+            put("objective", objective)
+            put("placement", placement)
+            put("target_country", targetCountry)
+            put("cta_text", ctaText.ifBlank { "اعرف المزيد" })
+            put("target_url", targetUrl.trim())
+            put("duration_days", durationDays.coerceAtLeast(1))
+            put("media_type", uploadedMediaType)
+            if (uploadedMediaUrl != null) put("media_url", uploadedMediaUrl)
+            if (budgetTotal != null) {
+                put("budget_from", budgetTotal)
+                put("budget_to", budgetTotal)
+            }
+            if (dailyBudget != null) put("daily_budget", dailyBudget)
+            put("status", "active")
+        }
+
+        var res = supabase.insert("campaigns", richBody)
+        if (!res.isSuccess && (res.statusCode == 400 || res.rawBody.contains("PGRST204"))) {
+            // Fallback to core columns if supabase_schema_v2_upgrade.sql has not been run yet
+            val coreBody = JSONObject().apply {
+                put("user_id", myId)
+                put("title", title)
+                put("type", type)
+                put("niche", niche)
+                put("description", buildString {
+                    append(description)
+                    if (brandName.isNotBlank()) append("\nالعلامة: $brandName")
+                    if (ctaText.isNotBlank()) append("\nزر الإجراء: $ctaText")
+                    if (targetUrl.isNotBlank()) append("\nالرابط: $targetUrl")
+                })
+                put("media_type", uploadedMediaType)
+                put("status", "active")
+                if (budgetTotal != null) {
+                    put("budget_from", budgetTotal)
+                    put("budget_to", budgetTotal)
+                }
+            }
+            res = supabase.insert("campaigns", coreBody)
+        }
+        val row = res.jsonArray?.optJSONObject(0)
+            ?: return RepoResult.Error(res.errorMessage ?: "تعذر إنشاء الحملة الإعلانية")
+        return RepoResult.Success(CampaignModel.fromJson(row))
+    }
+
+    suspend fun updateCampaignStatus(campaignId: Int, status: String): RepoResult<Boolean> {
+        val res = supabase.update("campaigns", listOf("id" to "eq.$campaignId"), JSONObject().put("status", status))
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "تعذر تحديث الحالة")
+    }
+
+    suspend fun deleteCampaign(campaignId: Int): RepoResult<Boolean> {
+        val res = supabase.delete("campaigns", listOf("id" to "eq.$campaignId"))
+        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "تعذر حذف الحملة")
+    }
+
     // ---- Groups ----
 
     suspend fun getGroupsLanding(): RepoResult<Pair<List<GroupModel>, List<GroupModel>>> {
@@ -188,7 +281,7 @@ class ModulesRepository(
             "posts",
             listOf(
                 "group_id" to "eq.$groupId",
-                "select" to "*,user:profiles(*),media:post_media(*)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*)",
                 "order" to "created_at.desc",
                 "limit" to "25"
             )
@@ -902,7 +995,7 @@ class ModulesRepository(
         val myId = myProfileId()
         val res = supabase.select(
             "events",
-            listOf("select" to "*,host:profiles(id,name,avatar)", "order" to "created_at.desc", "limit" to "25")
+            listOf("select" to "*,host:profiles!events_host_id_fkey(id,name,avatar)", "order" to "created_at.desc", "limit" to "25")
         )
         val discover = mutableListOf<EventModel>()
         val hosted = mutableListOf<EventModel>()
@@ -1058,7 +1151,7 @@ class ModulesRepository(
             "saved_posts",
             listOf(
                 "user_id" to "eq.$myId",
-                "select" to "post:posts(*,user:profiles(*),media:post_media(*))",
+                "select" to "post:posts(*,user:profiles!posts_user_id_fkey(*),media:post_media(*))",
                 "order" to "created_at.desc"
             )
         )
@@ -1080,7 +1173,7 @@ class ModulesRepository(
             "posts",
             listOf(
                 "user_id" to "eq.$myId",
-                "select" to "*,user:profiles(*),media:post_media(*)",
+                "select" to "*,user:profiles!posts_user_id_fkey(*),media:post_media(*)",
                 "order" to "created_at.asc",
                 "limit" to "15"
             )

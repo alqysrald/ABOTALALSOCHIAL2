@@ -35,31 +35,110 @@ internal fun JSONObject.optDoubleSafe(key: String, default: Double = 0.0): Doubl
     }
 }
 
+data class BrandConfig(
+    val appName: String = "ABOTALAL",
+    val tagline: String = "منصة التواصل والمبدعين",
+    val logoUrl: String = "",
+    val primaryHex: String = "#1565C0",
+    val secondaryHex: String = "#0D47A1",
+    val accentHex: String = "#D32F2F",
+    val fontFamilyKey: String = "cairo",
+    val customFontUrl: String = "",
+    val enableGradients: Boolean = true,
+    val enableWaves: Boolean = true,
+    val enableGlass: Boolean = true,
+    val activeCallEngine: String = "livekit", // "agora", "livekit", "auto"
+    val livekitUrl: String = "wss://abotalal-jiwvr8he.livekit.cloud",
+    val livekitApiKey: String = "",
+    val minDeposit: Double = 5.0,
+    val maxWithdrawal: Double = 5000.0
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("app_name", appName)
+        .put("tagline", tagline)
+        .put("logo_url", logoUrl)
+        .put("primary_hex", primaryHex)
+        .put("secondary_hex", secondaryHex)
+        .put("accent_hex", accentHex)
+        .put("font_family", fontFamilyKey)
+        .put("custom_font_url", customFontUrl)
+        .put("enable_gradients", enableGradients)
+        .put("enable_waves", enableWaves)
+        .put("enable_glass", enableGlass)
+        .put("active_call_engine", activeCallEngine)
+        .put("livekit_url", livekitUrl)
+        .put("livekit_api_key", livekitApiKey)
+        .put("min_deposit", minDeposit)
+        .put("max_withdrawal", maxWithdrawal)
+
+    companion object {
+        fun fromJson(json: JSONObject?): BrandConfig {
+            if (json == null) return BrandConfig()
+            return BrandConfig(
+                appName = json.optStr("app_name") ?: "ABOTALAL",
+                tagline = json.optStr("tagline") ?: "منصة التواصل والمبدعين",
+                logoUrl = json.optStr("logo_url") ?: "",
+                primaryHex = json.optStr("primary_hex") ?: "#1565C0",
+                secondaryHex = json.optStr("secondary_hex") ?: "#0D47A1",
+                accentHex = json.optStr("accent_hex") ?: "#D32F2F",
+                fontFamilyKey = json.optStr("font_family") ?: "cairo",
+                customFontUrl = json.optStr("custom_font_url") ?: "",
+                enableGradients = json.optBool("enable_gradients", true),
+                enableWaves = json.optBool("enable_waves", true),
+                enableGlass = json.optBool("enable_glass", true),
+                activeCallEngine = json.optStr("active_call_engine") ?: "livekit",
+                livekitUrl = json.optStr("livekit_url") ?: "wss://abotalal-jiwvr8he.livekit.cloud",
+                livekitApiKey = json.optStr("livekit_api_key") ?: "",
+                minDeposit = json.optDoubleSafe("min_deposit", 5.0),
+                maxWithdrawal = json.optDoubleSafe("max_withdrawal", 5000.0)
+            )
+        }
+    }
+}
+
 data class AppControlModel(
     val maintenanceMode: Boolean = false,
     val maintenanceMessage: String = "نقوم حالياً بأعمال صيانة مجدولة. سنعود قريباً.",
     val minVersion: String = "1.0.0",
-    val latestVersion: String = "2.1.0",
+    val latestVersion: String = "2.2.0",
     val forceUpdate: Boolean = false,
-    val updateMessage: String = "يتوفر إصدار جديد من تطبيق أبوطلال. يرجى التحديث للمتابعة.",
+    val updateMessage: String = "يتوفر إصدار جديد من تطبيق ABOTALAL. يرجى التحديث للمتابعة.",
     val storeUrlAndroid: String? = null,
     val storeUrlIos: String? = null,
-    val agoraAppId: String = ""
+    val agoraAppId: String = "",
+    val appName: String = "ABOTALAL",
+    val currencySymbol: String = "$",
+    val newsTickerEnabled: Boolean = true,
+    val newsTickerText: String = "",
+    val newsTickerLink: String = "",
+    val brandConfig: BrandConfig = BrandConfig()
 ) {
+    val livekitUrl: String get() = brandConfig.livekitUrl
+    val livekitApiKey: String get() = brandConfig.livekitApiKey
+    val activeCallEngine: String get() = brandConfig.activeCallEngine
+
     companion object {
         fun fromJson(json: JSONObject): AppControlModel {
+            val flags = json.optJSONObject("feature_flags")
+            val brandObj = json.optJSONObject("brand_config") ?: flags?.optJSONObject("_brand")
             return AppControlModel(
                 maintenanceMode = json.optBool("maintenance_mode"),
                 maintenanceMessage = json.optStr("maintenance_message")
                     ?: "نقوم حالياً بأعمال صيانة مجدولة. سنعود قريباً.",
                 minVersion = json.optStr("min_version") ?: "1.0.0",
-                latestVersion = json.optStr("latest_version") ?: "2.1.0",
+                latestVersion = json.optStr("latest_version") ?: "2.2.0",
                 forceUpdate = json.optBool("force_update"),
                 updateMessage = json.optStr("update_message")
-                    ?: "يتوفر إصدار جديد من تطبيق أبوطلال. يرجى التحديث للمتابعة.",
+                    ?: "يتوفر إصدار جديد من تطبيق ABOTALAL. يرجى التحديث للمتابعة.",
                 storeUrlAndroid = json.optStr("store_url_android"),
                 storeUrlIos = json.optStr("store_url_ios"),
-                agoraAppId = json.optStr("agora_app_id") ?: ""
+                agoraAppId = json.optStr("agora_app_id") ?: "",
+                appName = json.optStr("app_name") ?: brandObj?.optStr("app_name") ?: "ABOTALAL",
+                currencySymbol = json.optStr("currency_symbol") ?: "$",
+                newsTickerEnabled = json.optBool("news_ticker_enabled", true),
+                newsTickerText = json.optStr("news_ticker_text") ?: "",
+                newsTickerLink = json.optStr("news_ticker_link") ?: "",
+                brandConfig = BrandConfig.fromJson(brandObj)
             )
         }
     }
@@ -67,6 +146,7 @@ data class AppControlModel(
 
 data class FeatureFlags(
     val liveStreaming: Boolean = true,
+    val reelsSystem: Boolean = true,
     val groupsSystem: Boolean = true,
     val marketplaceSystem: Boolean = true,
     val pagesSystem: Boolean = true,
@@ -86,11 +166,36 @@ data class FeatureFlags(
     val threadsSystem: Boolean = true,
     val fanPageJobsSystem: Boolean = true
 ) {
+    fun toJson(preserveBrand: JSONObject? = null): JSONObject = JSONObject().apply {
+        put("live_streaming", liveStreaming)
+        put("reels_system", reelsSystem)
+        put("groups_system", groupsSystem)
+        put("marketplace_system", marketplaceSystem)
+        put("pages_system", pagesSystem)
+        put("creator_campaigns", creatorCampaigns)
+        put("watch_system", watchSystem)
+        put("chat_system", chatSystem)
+        put("news_ticker", newsTicker)
+        put("country_filter", countryFilter)
+        put("wallet_system", walletSystem)
+        put("badge_system", badgeSystem)
+        put("blogs_system", blogsSystem)
+        put("events_system", eventsSystem)
+        put("memories_system", memoriesSystem)
+        put("common_things_system", commonThingsSystem)
+        put("saved_posts_system", savedPostsSystem)
+        put("forum_system", forumSystem)
+        put("threads_system", threadsSystem)
+        put("fan_page_jobs_system", fanPageJobsSystem)
+        if (preserveBrand != null) put("_brand", preserveBrand)
+    }
+
     companion object {
         fun fromJson(json: JSONObject): FeatureFlags {
             fun flag(key: String, def: Boolean) = json.optBool(key, def)
             return FeatureFlags(
                 liveStreaming = flag("live_streaming", true),
+                reelsSystem = flag("reels_system", true),
                 groupsSystem = flag("groups_system", true),
                 marketplaceSystem = flag("marketplace_system", true),
                 pagesSystem = flag("pages_system", true),
@@ -323,8 +428,16 @@ data class PostModel(
     val linkPreviewTitle: String? = null,
     val linkPreviewDesc: String? = null,
     val linkPreviewImage: String? = null,
-    val linkPreviewUrl: String? = null
+    val linkPreviewUrl: String? = null,
+    val youtubeUrl: String? = null,
+    val mentions: List<String> = emptyList()
 ) {
+    val youtubeVideoId: String?
+        get() = com.influx.app.ui.components.YouTubeHelper.extractVideoId(youtubeUrl)
+            ?: com.influx.app.ui.components.YouTubeHelper.extractVideoId(linkPreviewUrl)
+            ?: com.influx.app.ui.components.YouTubeHelper.extractVideoId(
+                com.influx.app.ui.components.YouTubeHelper.extractFirstYouTubeUrl(content)
+            )
     companion object {
         fun fromJson(json: JSONObject): PostModel {
             val mediaArr = json.optJSONArray("media") ?: json.optJSONArray("post_media")
@@ -409,7 +522,18 @@ data class PostModel(
                 linkPreviewTitle = linkObj?.optStr("title") ?: json.optStr("link_title"),
                 linkPreviewDesc = linkObj?.optStr("description") ?: json.optStr("link_description"),
                 linkPreviewImage = linkObj?.optStr("image") ?: json.optStr("link_image"),
-                linkPreviewUrl = linkObj?.optStr("url") ?: json.optStr("link_url")
+                linkPreviewUrl = linkObj?.optStr("url") ?: json.optStr("link_url"),
+                youtubeUrl = json.optStr("youtube_url")
+                    ?: com.influx.app.ui.components.YouTubeHelper.extractFirstYouTubeUrl(json.optStr("content")),
+                mentions = buildList {
+                    val mArr = json.optJSONArray("mentions")
+                    if (mArr != null) {
+                        for (i in 0 until mArr.length()) {
+                            val m = mArr.optString(i).trim()
+                            if (m.isNotBlank()) add(m)
+                        }
+                    }
+                }
             )
         }
 
@@ -552,7 +676,9 @@ data class AdModel(
     val description: String? = null,
     val imageUrl: String? = null,
     val targetUrl: String? = null,
-    val advertiserName: String? = null
+    val advertiserName: String? = null,
+    val ctaText: String = "اعرف المزيد",
+    val placement: String = "feed"
 ) {
     companion object {
         fun fromJson(json: JSONObject): AdModel {
@@ -562,14 +688,89 @@ data class AdModel(
                 description = json.optStr("description") ?: json.optStr("content"),
                 imageUrl = (json.optStr("image_url") ?: json.optStr("media_url"))?.let { UrlUtils.getFullUrl(it) },
                 targetUrl = json.optStr("target_url") ?: json.optStr("url"),
-                advertiserName = json.optStr("advertiser_name") ?: json.optStr("brand_name")
+                advertiserName = json.optStr("advertiser_name") ?: json.optStr("brand_name"),
+                ctaText = json.optStr("cta_text") ?: "اعرف المزيد",
+                placement = json.optStr("placement") ?: "feed"
             )
         }
     }
 }
 
+data class AdminWalletOverview(
+    val totalBalance: Double = 0.0,
+    val totalCredits: Double = 0.0,
+    val totalDebits: Double = 0.0,
+    val pendingDepositsCount: Int = 0,
+    val pendingDepositsAmount: Double = 0.0,
+    val currencySymbol: String = "$"
+)
+
+data class DepositRequestItem(
+    val id: Int,
+    val userId: Int,
+    val userName: String,
+    val userAvatar: String? = null,
+    val amount: Double,
+    val gateway: String,
+    val referenceNote: String? = null,
+    val status: String, // pending, completed, rejected
+    val createdAt: String
+) {
+    companion object {
+        fun fromJson(json: JSONObject): DepositRequestItem {
+            val u = json.optJSONObject("user") ?: json.optJSONObject("profiles")
+            return DepositRequestItem(
+                id = json.optIntSafe("id"),
+                userId = json.optIntSafe("user_id"),
+                userName = u?.optStr("name") ?: json.optStr("user_name") ?: "مستخدم",
+                userAvatar = u?.optStr("avatar")?.let { UrlUtils.getFullUrl(it) },
+                amount = json.optDoubleSafe("amount"),
+                gateway = json.optStr("gateway") ?: "تحويل بنكي",
+                referenceNote = json.optStr("reference_note") ?: json.optStr("note") ?: json.optStr("uuid"),
+                status = json.optStr("status") ?: "pending",
+                createdAt = json.optStr("created_at") ?: ""
+            )
+        }
+    }
+}
+
+data class AdminWalletLogRow(
+    val id: Int,
+    val userId: Int,
+    val userName: String,
+    val type: String,
+    val amount: Double,
+    val action: String,
+    val description: String?,
+    val createdAt: String
+) {
+    companion object {
+        fun fromJson(json: JSONObject): AdminWalletLogRow {
+            val u = json.optJSONObject("user") ?: json.optJSONObject("profiles")
+            return AdminWalletLogRow(
+                id = json.optIntSafe("id"),
+                userId = json.optIntSafe("user_id"),
+                userName = u?.optStr("name") ?: "مستخدم #${json.optIntSafe("user_id")}",
+                type = json.optStr("type") ?: "credit",
+                amount = json.optDoubleSafe("amount"),
+                action = json.optStr("action") ?: "",
+                description = json.optStr("description"),
+                createdAt = json.optStr("created_at") ?: ""
+            )
+        }
+    }
+}
+
+data class LiveKitTestResult(
+    val reachable: Boolean,
+    val httpCode: Int,
+    val latencyMs: Long,
+    val message: String
+)
+
 sealed class FeedItem {
     data class PostItem(val post: PostModel) : FeedItem()
+    data class ReelsCarouselItem(val reels: List<PostModel>) : FeedItem()
     data class SuggestedUsersItem(val users: List<UserModel>) : FeedItem()
     data class SuggestedGroupsItem(val groups: List<GroupModel>) : FeedItem()
     data class SuggestedPagesItem(val pages: List<FanPageModel>) : FeedItem()
