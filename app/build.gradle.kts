@@ -20,6 +20,13 @@ android {
     versionName = "2.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val targetAbi = providers.gradleProperty("targetAbi").orNull
+    if (!targetAbi.isNullOrBlank()) {
+      ndk {
+        abiFilters.addAll(targetAbi.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+      }
+    }
   }
 
   // Keep original Flutter GeneratedPluginRegistrant.java on disk as reference without compiling Flutter imports
@@ -52,17 +59,29 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      val shrinkDebug = providers.gradleProperty("shrinkDebug").orNull == "true"
+      if (shrinkDebug) {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+  }
+  bundle {
+    abi { enableSplit = true }
+    density { enableSplit = true }
+    language { enableSplit = true }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
