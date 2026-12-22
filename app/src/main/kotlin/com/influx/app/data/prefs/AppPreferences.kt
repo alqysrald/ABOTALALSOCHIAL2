@@ -99,6 +99,28 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[KEY_CURRENCY_SYMBOL] = symbol }
     }
 
+    suspend fun getUserInterests(userId: Int): List<String> {
+        if (userId <= 0) return emptyList()
+        val raw = context.dataStore.data.first()[stringPreferencesKey("user_interests_$userId")].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun setUserInterests(userId: Int, interests: List<String>) {
+        if (userId <= 0) return
+        val key = stringPreferencesKey("user_interests_$userId")
+        val clean = interests.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val arr = org.json.JSONArray().apply { clean.forEach { put(it) } }
+        context.dataStore.edit { it[key] = arr.toString() }
+    }
+
     suspend fun clearSession() {
         context.dataStore.edit { prefs ->
             prefs.remove(KEY_TOKEN)

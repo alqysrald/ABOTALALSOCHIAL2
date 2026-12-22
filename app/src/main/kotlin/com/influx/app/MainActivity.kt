@@ -478,7 +478,15 @@ private fun InfluxMainNavHost(
         }
 
         composable(InfluxRoutes.SETTINGS) {
-            SettingsScreen(viewModel = viewModel, onBack = goBack)
+            SettingsScreen(
+                viewModel = viewModel,
+                onBack = goBack,
+                onOpenEditProfile = { navigate(InfluxRoutes.EDIT_PROFILE) }
+            )
+        }
+
+        composable(InfluxRoutes.EDIT_PROFILE) {
+            EditProfileScreen(viewModel = viewModel, onBack = goBack)
         }
 
         composable(InfluxRoutes.FAN_PAGES) {

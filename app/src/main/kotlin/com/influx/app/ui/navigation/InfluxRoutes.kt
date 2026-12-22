@@ -31,6 +31,7 @@ object InfluxRoutes {
     const val THREADS = "threads"
     const val SUPPORT = "support"
     const val SETTINGS = "settings"
+    const val EDIT_PROFILE = "edit_profile"
     const val FAN_PAGES = "fan_pages"
     const val LIVE_STREAMS = "live_streams"
     const val GROUP_DETAILS = "group/{groupId}"

@@ -34,7 +34,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     viewModel: InfluxViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenEditProfile: () -> Unit = {}
 ) {
     val ext = LocalInfluxColors.current
     val scope = rememberCoroutineScope()
@@ -47,6 +48,8 @@ fun SettingsScreen(
 
     var name by remember(user?.id) { mutableStateOf(user?.name.orEmpty()) }
     var bio by remember(user?.id) { mutableStateOf(user?.bio.orEmpty()) }
+    var phone by remember(user?.id) { mutableStateOf(user?.phone.orEmpty()) }
+    var website by remember(user?.id) { mutableStateOf(user?.website.orEmpty()) }
     var work by remember(user?.id) { mutableStateOf(user?.work.orEmpty()) }
     var location by remember(user?.id) { mutableStateOf(user?.location.orEmpty()) }
 
@@ -126,30 +129,47 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(AppStrings.tr("edit_profile"), color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    OutlinedButton(
+                        onClick = onOpenEditProfile,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_full_edit_profile")
+                    ) {
+                        Icon(Icons.Filled.ManageAccounts, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تغيير الصورة والغلاف والاهتمامات")
+                    }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(AppStrings.tr("full_name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("Bio") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = work, onValueChange = { work = it }, label = { Text("Work") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("النبذة التعريفية") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("رقم الهاتف") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = website, onValueChange = { website = it }, label = { Text("موقع الويب") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = work, onValueChange = { work = it }, label = { Text("العمل") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("الموقع") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(
                         enabled = !isSaving,
                         onClick = {
                             scope.launch {
                                 isSaving = true
                                 val res = viewModel.modulesRepo.updateGeneralSettings(
-                                    mapOf("name" to name.trim(), "bio" to bio.trim(), "work" to work.trim(), "location" to location.trim())
+                                    mapOf(
+                                        "name" to name.trim(),
+                                        "bio" to bio.trim(),
+                                        "phone" to phone.trim(),
+                                        "website" to website.trim(),
+                                        "work" to work.trim(),
+                                        "location" to location.trim()
+                                    )
                                 )
                                 when (res) {
                                     is RepoResult.Success -> {
                                         res.data?.let { viewModel.updateCurrentUserLocally(it) } ?: viewModel.refreshCurrentUser()
-                                        snackbarHostState.showSnackbar("Saved")
+                                        snackbarHostState.showSnackbar("تم حفظ البيانات")
                                     }
                                     is RepoResult.Error -> snackbarHostState.showSnackbar(res.message)
                                 }
                                 isSaving = false
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
-                        modifier = Modifier.fillMaxWidth().testTag("settings_save_profile_button")
+                        colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_save_profile_button")
                     ) {
                         Text(AppStrings.tr("save"), color = Color.White, fontWeight = FontWeight.Bold)
                     }

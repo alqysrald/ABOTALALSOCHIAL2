@@ -158,10 +158,13 @@ class InfluxRepository(
         val uid = supabase.authUid ?: prefs.getAuthUid() ?: return null
         val res = supabase.select("profiles", listOf("auth_uid" to "eq.$uid", "limit" to "1"))
         val row = res.jsonArray?.optJSONObject(0) ?: return null
-        val user = UserModel.fromJson(row)
+        val rawUser = UserModel.fromJson(row)
+        val cachedInterests = if (rawUser.interests.isEmpty()) prefs.getUserInterests(rawUser.id) else rawUser.interests
+        val user = if (rawUser.interests.isEmpty() && cachedInterests.isNotEmpty()) rawUser.copy(interests = cachedInterests) else rawUser
         if (user.id > 0) {
             supabase.currentProfileId = user.id
             prefs.setProfileId(user.id)
+            if (rawUser.interests.isNotEmpty()) prefs.setUserInterests(user.id, rawUser.interests)
             prefs.setCachedUserJson(row.toString())
             // Keep online flag fresh silently
             runCatching {
@@ -1141,7 +1144,13 @@ class InfluxRepository(
         val res = supabase.select("profiles", listOf(filter, "limit" to "1"))
         val row = res.jsonArray?.optJSONObject(0)
             ?: return RepoResult.Error(res.errorMessage ?: "المستخدم غير موجود", res.statusCode)
-        val user = UserModel.fromJson(row)
+        val rawUser = UserModel.fromJson(row)
+        val user = if (rawUser.interests.isEmpty() && rawUser.id == myId) {
+            val localInterests = prefs.getUserInterests(myId)
+            if (localInterests.isNotEmpty()) rawUser.copy(interests = localInterests) else rawUser
+        } else {
+            rawUser
+        }
 
         var relation = "none"
         if (myId > 0 && myId != user.id) {
@@ -1213,13 +1222,97 @@ class InfluxRepository(
     suspend fun updateProfilePhoto(context: Context, uri: Uri, type: String): RepoResult<String> {
         val myId = ensureProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
-        val upload = supabase.uploadUri(context, uri, "avatars/$myId")
+        val folder = if (type == "cover") "covers/$myId" else "avatars/$myId"
+        val upload = supabase.uploadUri(context, uri, folder)
         val url = upload.getOrElse { return RepoResult.Error(it.message ?: "فشل رفع الصورة") }.first
         val col = if (type == "cover") "cover_photo" else "avatar"
         val res = supabase.update("profiles", listOf("id" to "eq.$myId"), JSONObject().put(col, url))
         if (!res.isSuccess) return RepoResult.Error(res.errorMessage ?: "فشل التحديث")
         fetchCurrentUser()
         return RepoResult.Success(url)
+    }
+
+    suspend fun updateFullProfile(
+        context: Context,
+        name: String,
+        bio: String,
+        phone: String,
+        website: String,
+        work: String,
+        education: String,
+        location: String,
+        interests: List<String>,
+        avatarUri: Uri? = null,
+        coverUri: Uri? = null
+    ): RepoResult<Pair<UserModel, Boolean>> {
+        val myId = ensureProfileId()
+        if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return RepoResult.Error("الاسم الكامل مطلوب")
+
+        val cleanWebsite = website.trim().let { raw ->
+            when {
+                raw.isEmpty() -> ""
+                raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
+                else -> "https://$raw"
+            }
+        }
+        if (cleanWebsite.isNotEmpty()) {
+            val parsed = runCatching { Uri.parse(cleanWebsite) }.getOrNull()
+            if (parsed == null || parsed.host.isNullOrBlank() || !parsed.host!!.contains(".")) {
+                return RepoResult.Error("رابط موقع الويب غير صالح")
+            }
+        }
+
+        val cleanInterests = interests.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
+
+        var uploadedAvatarUrl: String? = null
+        var uploadedCoverUrl: String? = null
+        if (avatarUri != null) {
+            uploadedAvatarUrl = supabase.uploadUri(context, avatarUri, "avatars/$myId")
+                .getOrElse { return RepoResult.Error(it.message ?: "فشل رفع صورة الملف الشخصي") }.first
+        }
+        if (coverUri != null) {
+            uploadedCoverUrl = supabase.uploadUri(context, coverUri, "covers/$myId")
+                .getOrElse { return RepoResult.Error(it.message ?: "فشل رفع صورة الغلاف") }.first
+        }
+
+        val coreBody = JSONObject().apply {
+            put("name", cleanName)
+            put("bio", bio.trim())
+            put("phone", phone.trim())
+            put("website", cleanWebsite)
+            put("work", work.trim())
+            put("education", education.trim())
+            put("location", location.trim())
+            if (uploadedAvatarUrl != null) put("avatar", uploadedAvatarUrl)
+            if (uploadedCoverUrl != null) put("cover_photo", uploadedCoverUrl)
+        }
+
+        val interestsArr = org.json.JSONArray().apply { cleanInterests.forEach { put(it) } }
+        val fullBody = JSONObject(coreBody.toString()).put("interests", interestsArr)
+
+        var res = supabase.update("profiles", listOf("id" to "eq.$myId"), fullBody)
+        var interestsSyncedCloud = true
+        if (!res.isSuccess && (res.statusCode == 400 || res.rawBody.contains("PGRST204") || res.rawBody.contains("42703") || res.rawBody.contains("interests"))) {
+            // Fallback before supabase_schema_v2_upgrade.sql adds profiles.interests column
+            interestsSyncedCloud = false
+            res = supabase.update("profiles", listOf("id" to "eq.$myId"), coreBody)
+        }
+        if (!res.isSuccess) return RepoResult.Error(res.errorMessage ?: "فشل تحديث الملف الشخصي")
+
+        // Always persist interests locally as well for instant hydration
+        prefs.setUserInterests(myId, cleanInterests)
+
+        val row = res.jsonArray?.optJSONObject(0)
+        if (row != null) {
+            prefs.setCachedUserJson(row.toString())
+        }
+        val refreshed = fetchCurrentUser()
+            ?: row?.let { UserModel.fromJson(it).copy(interests = cleanInterests) }
+            ?: return RepoResult.Error("تم التحديث لكن تعذر إعادة تحميل البيانات")
+
+        return RepoResult.Success(refreshed.copy(interests = if (refreshed.interests.isEmpty()) cleanInterests else refreshed.interests) to interestsSyncedCloud)
     }
 
     suspend fun getFriendRequests(): List<FriendRequestModel> {

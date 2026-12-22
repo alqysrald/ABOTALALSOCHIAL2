@@ -240,6 +240,7 @@ data class UserModel(
     val city: String? = null,
     val zipCode: String? = null,
     val address: String? = null,
+    val interests: List<String> = emptyList(),
     val isOnline: Boolean = false,
     val lastSeenAt: String? = null,
     val friendsCount: Int = 0,
@@ -304,6 +305,22 @@ data class UserModel(
                 city = json.optStr("city"),
                 zipCode = json.optStr("zip_code"),
                 address = json.optStr("address"),
+                interests = run {
+                    val arr = json.optJSONArray("interests")
+                    if (arr != null) {
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                    } else {
+                        json.optStr("interests")
+                            ?.split(",", "،")
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotBlank() }
+                            ?: emptyList()
+                    }
+                },
                 isOnline = json.optBool("is_online"),
                 lastSeenAt = json.optStr("last_seen_at"),
                 friendsCount = json.optIntSafe("friends_count"),

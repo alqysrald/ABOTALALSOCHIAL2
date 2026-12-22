@@ -60,6 +60,10 @@ ALTER TABLE public.posts
   ADD COLUMN IF NOT EXISTS youtube_url TEXT,
   ADD COLUMN IF NOT EXISTS mentions TEXT[] DEFAULT ARRAY[]::TEXT[];
 
+-- 3b) Extend profiles table for user interests
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS interests TEXT[] DEFAULT ARRAY[]::TEXT[];
+
 -- 4) Deposit requests table for Admin Wallet management
 CREATE TABLE IF NOT EXISTS public.deposit_requests (
   id BIGSERIAL PRIMARY KEY,

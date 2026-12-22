@@ -1,5 +1,7 @@
 package com.influx.app.ui.screens.user
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,22 +61,52 @@ fun ProfileScreen(
     val targetId = if (userId == null || userId == 0) currentUser?.id ?: 0 else userId
     val isSelf = targetId == currentUser?.id
 
+    val snackbarHostState = remember { SnackbarHostState() }
     var profileUser by remember { mutableStateOf<UserModel?>(if (isSelf) currentUser else null) }
     var relation by remember { mutableStateOf("none") }
     var posts by remember { mutableStateOf<List<PostModel>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isUploadingPhoto by remember { mutableStateOf(false) }
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Posts, 1 = Photos, 2 = Videos
     var mediaUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // Keep self profile synced instantly after EditProfileScreen saves
+    LaunchedEffect(currentUser, isSelf) {
+        if (isSelf && currentUser != null) {
+            profileUser = currentUser
+        }
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                if (viewModel.repo.updateProfilePhoto(context, uri, "avatar") is RepoResult.Success) {
-                    viewModel.refreshCurrentUser()
-                    viewModel.repo.getProfile(targetId.toString()).let {
-                        if (it is RepoResult.Success) profileUser = it.data.first
+                isUploadingPhoto = true
+                when (val r = viewModel.repo.updateProfilePhoto(context, uri, "avatar")) {
+                    is RepoResult.Success -> {
+                        val updated = viewModel.repo.getProfile(targetId.toString())
+                        if (updated is RepoResult.Success) profileUser = updated.data.first
+                        snackbarHostState.showSnackbar("تم تحديث صورة الملف الشخصي بنجاح")
                     }
+                    is RepoResult.Error -> snackbarHostState.showSnackbar(r.message)
                 }
+                isUploadingPhoto = false
+            }
+        }
+    }
+
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isUploadingPhoto = true
+                when (val r = viewModel.repo.updateProfilePhoto(context, uri, "cover")) {
+                    is RepoResult.Success -> {
+                        val updated = viewModel.repo.getProfile(targetId.toString())
+                        if (updated is RepoResult.Success) profileUser = updated.data.first
+                        snackbarHostState.showSnackbar("تم تحديث صورة الغلاف بنجاح")
+                    }
+                    is RepoResult.Error -> snackbarHostState.showSnackbar(r.message)
+                }
+                isUploadingPhoto = false
             }
         }
     }
@@ -110,28 +142,76 @@ fun ProfileScreen(
             item {
                 val u = profileUser
                 Column(modifier = Modifier.fillMaxWidth().background(ext.cardBg)) {
-                    Box(modifier = Modifier.fillMaxWidth().height(175.dp)) {
+                    Box(modifier = Modifier.fillMaxWidth().height(190.dp)) {
                         AsyncImage(
                             model = u?.coverFullUrl,
-                            contentDescription = "Cover",
+                            contentDescription = "صورة الغلاف",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(135.dp)
-                                .background(AppColors.Primary.copy(alpha = 0.2f))
+                                .height(145.dp)
+                                .background(ext.primary.copy(alpha = 0.22f))
+                                .clickable(enabled = isSelf) {
+                                    coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
                         )
+                        if (isSelf) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .testTag("profile_cover_camera_button")
+                                    .clickable {
+                                        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Filled.PhotoCamera, contentDescription = "تغيير صورة الغلاف", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text("تغيير الغلاف", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (isUploadingPhoto) {
+                            LinearProgressIndicator(
+                                color = ext.accentRed,
+                                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .padding(start = 16.dp)
-                                .size(92.dp)
-                                .clip(CircleShape)
-                                .border(4.dp, ext.cardBg, CircleShape)
+                                .size(98.dp)
+                                .testTag("profile_avatar_camera_button")
                                 .clickable(enabled = isSelf) {
                                     avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 }
                         ) {
-                            CustomAvatar(imageUrl = u?.avatarFullUrl, name = u?.name ?: "User", size = 92.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(94.dp)
+                                    .clip(CircleShape)
+                                    .border(4.dp, ext.cardBg, CircleShape)
+                            ) {
+                                CustomAvatar(imageUrl = u?.avatarFullUrl, name = u?.name ?: "User", size = 94.dp)
+                            }
+                            if (isSelf) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.primary)
+                                        .border(2.dp, ext.cardBg, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.CameraAlt, contentDescription = "تغيير الصورة الشخصية", tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
+                            }
                         }
                     }
 
@@ -150,6 +230,66 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(u!!.bio!!, color = ext.textMain, fontSize = 14.sp)
                         }
+
+                        // Extra profile info rows (work, education, location, phone, website)
+                        val infoGap = 4.dp
+                        if (!u?.work.isNullOrBlank() || !u?.education.isNullOrBlank() || !u?.location.isNullOrBlank() || !u?.phone.isNullOrBlank() || !u?.website.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(infoGap)) {
+                                if (!u?.work.isNullOrBlank()) {
+                                    ProfileInfoLine(Icons.Filled.WorkOutline, u!!.work!!, ext.textSecondary)
+                                }
+                                if (!u?.education.isNullOrBlank()) {
+                                    ProfileInfoLine(Icons.Filled.School, u!!.education!!, ext.textSecondary)
+                                }
+                                if (!u?.location.isNullOrBlank()) {
+                                    ProfileInfoLine(Icons.Filled.LocationOn, u!!.location!!, ext.textSecondary)
+                                }
+                                if (!u?.phone.isNullOrBlank()) {
+                                    ProfileInfoLine(Icons.Filled.Phone, u!!.phone!!, ext.textSecondary)
+                                }
+                                if (!u?.website.isNullOrBlank()) {
+                                    val site = u!!.website!!
+                                    ProfileInfoLine(
+                                        icon = Icons.Filled.Language,
+                                        text = site,
+                                        color = ext.primary,
+                                        onClick = {
+                                            val normalized = if (site.startsWith("http://", true) || site.startsWith("https://", true)) site else "https://$site"
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized))) }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Interests chips
+                        val interests = u?.interests.orEmpty()
+                        if (interests.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                interests.forEach { tag ->
+                                    Surface(
+                                        color = ext.primary.copy(alpha = 0.10f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.border(1.dp, ext.primary.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            color = ext.primary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Text("${u?.friendsCount ?: 0} ${AppStrings.tr("friends")}", color = ext.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -160,10 +300,10 @@ fun ProfileScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (isSelf) {
                                 Button(
-                                    onClick = { onNavigate(InfluxRoutes.SETTINGS) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
+                                    onClick = { onNavigate(InfluxRoutes.EDIT_PROFILE) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("profile_edit_button")
                                 ) {
                                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
@@ -269,6 +409,7 @@ fun ProfileScreen(
 
     if (showTopBar) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
                     title = { Text(profileUser?.name ?: AppStrings.tr("my_profile"), fontWeight = FontWeight.Bold) },
@@ -281,7 +422,30 @@ fun ProfileScreen(
             }
         ) { pad -> content(Modifier.padding(pad)) }
     } else {
-        content(Modifier)
+        Box(modifier = Modifier.fillMaxSize()) {
+            content(Modifier)
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileInfoLine(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    color: Color,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = if (onClick != null) Modifier.minimumInteractiveComponentSize().clickable(onClick = onClick) else Modifier
+    ) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text, color = color, fontSize = 13.sp, fontWeight = if (onClick != null) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
