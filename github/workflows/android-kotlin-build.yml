@@ -1,1 +1,49 @@
 
+name: Build ABOTALAL Android Kotlin APK
+
+on:
+workflow_dispatch:
+push:
+branches:
+- main
+
+permissions:
+contents: read
+
+jobs:
+build:
+name: Build Android APK
+runs-on: ubuntu-latest
+
+steps:
+  - name: Download project
+    uses: actions/checkout@v4
+
+  - name: Setup Java
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
+
+  - name: Setup Android SDK
+    uses: android-actions/setup-android@v3
+
+  - name: Install SDK
+    run: |
+      sdkmanager "platforms;android-36" "platforms;android-36-ext1" "build-tools;36.0.0"
+
+  - name: Setup Gradle
+    uses: gradle/actions/setup-gradle@v4
+
+  - name: Build Kotlin APK
+    run: |
+      chmod +x ./gradlew
+      ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+  - name: Upload APK
+    uses: actions/upload-artifact@v4
+    with:
+      name: ABOTALAL-KOTLIN-APK
+      path: app/build/outputs/apk/debug/*.apk
+      if-no-files-found: error
+      retention-days: 14
