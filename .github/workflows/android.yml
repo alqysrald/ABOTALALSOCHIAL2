@@ -61,24 +61,65 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache fallback debug keystore (prevents signature mismatch if repo file is missing)
+        id: cache-keystore
+        uses: actions/cache@v4
+        with:
+          path: .ci-keystore/debug.keystore
+          key: abotalal-stable-debug-keystore-v1
+
       - name: Restore consistent debug keystore (required for in-place updates)
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          mkdir -p .ci-keystore
+          KEYSTORE_SOURCE=""
+
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "Restoring debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
-            echo "Restoring debug.keystore from repository debug.keystore.base64"
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n \t' | base64 -d > debug.keystore 2>/dev/null || rm -f debug.keystore
+            if [ -f debug.keystore ] && keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              KEYSTORE_SOURCE="GitHub Secret DEBUG_KEYSTORE_BASE64"
+            else
+              echo "::warning::DEBUG_KEYSTORE_BASE64 secret could not be decoded/verified; checking fallbacks."
+              rm -f debug.keystore
+            fi
+          fi
+
+          if [ -z "$KEYSTORE_SOURCE" ] && [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n \t' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null || rm -f debug.keystore
+            if [ -f debug.keystore ] && keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              KEYSTORE_SOURCE="repository debug.keystore.base64"
+            else
+              echo "::warning::debug.keystore.base64 exists but could not be decoded/verified; checking fallbacks."
+              rm -f debug.keystore
+            fi
+          fi
+
+          if [ -z "$KEYSTORE_SOURCE" ] && [ -f .ci-keystore/debug.keystore ]; then
+            if keytool -list -keystore .ci-keystore/debug.keystore -storepass android >/dev/null 2>&1; then
+              cp -f .ci-keystore/debug.keystore debug.keystore
+              KEYSTORE_SOURCE="GitHub Actions cached keystore"
+            fi
+          fi
+
+          if [ -z "$KEYSTORE_SOURCE" ]; then
+            echo "::warning::debug.keystore.base64 not found in repo or secrets! Generating a persistent CI debug keystore and caching it for future updates."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            cp -f debug.keystore .ci-keystore/debug.keystore
+            KEYSTORE_SOURCE="newly generated persistent CI keystore"
           else
-            echo "::error::Missing debug.keystore.base64 in repo and DEBUG_KEYSTORE_BASE64 secret! Refusing to generate a random key because it would cause 'Package conflicts' on phone updates."
-            exit 1
+            cp -f debug.keystore .ci-keystore/debug.keystore
           fi
-          if ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
-            echo "::error::debug.keystore could not be verified with storepass 'android'!"
-            exit 1
-          fi
+
+          echo "Keystore source: $KEYSTORE_SOURCE"
           echo "Active APK signing fingerprint (must stay identical across updates):"
           keytool -list -v -keystore debug.keystore -storepass android | grep -E "Alias name|SHA256" || true
 
@@ -102,7 +143,7 @@ jobs:
             -PshrinkDebug=true \
             -PtargetAbi=arm64-v8a \
             -PappVersionCode="$APP_VERSION_CODE" \
-            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2 \
             --no-daemon \
             --no-configuration-cache \
@@ -118,7 +159,7 @@ jobs:
           echo "Building versionCode=$APP_VERSION_CODE"
           ./gradlew :app:assembleDebug \
             -PappVersionCode="$APP_VERSION_CODE" \
-            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2 \
             --no-daemon \
             --no-configuration-cache \
