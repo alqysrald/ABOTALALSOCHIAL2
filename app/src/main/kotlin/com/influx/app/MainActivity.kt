@@ -1,11 +1,16 @@
 package com.influx.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
@@ -18,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -69,6 +75,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val initialDeepLinkPostId = extractDeepLinkPostId(intent?.data)
+        com.influx.app.utils.AppNotificationManager.ensureChannels(this)
+        com.influx.app.utils.AppNotificationManager.parseIntent(intent)?.let {
+            viewModel.setPendingDeepLink(it)
+            com.influx.app.utils.AppNotificationManager.clearIntentExtras(intent)
+        }
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsState()
@@ -175,6 +186,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.influx.app.utils.AppNotificationManager.parseIntent(intent)?.let {
+            viewModel.setPendingDeepLink(it)
+            com.influx.app.utils.AppNotificationManager.clearIntentExtras(intent)
+        }
+    }
+
     private fun extractDeepLinkPostId(uri: Uri?): Int? {
         if (uri == null) return null
         val segments = uri.pathSegments
@@ -192,6 +212,7 @@ private fun InfluxMainNavHost(
     initialDeepLinkPostId: Int?
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
     val navigate: (String) -> Unit = { route ->
         navController.navigate(route) {
             launchSingleTop = true
@@ -199,10 +220,66 @@ private fun InfluxMainNavHost(
     }
     val goBack: () -> Unit = { navController.popBackStack() }
     val incomingCall by viewModel.incomingCall.collectAsState()
+    val pendingDeepLink by viewModel.pendingDeepLink.collectAsState()
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     LaunchedEffect(initialDeepLinkPostId) {
         if (initialDeepLinkPostId != null && initialDeepLinkPostId > 0) {
             navController.navigate(InfluxRoutes.singlePost(initialDeepLinkPostId))
+        }
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        viewModel.consumePendingDeepLink()
+        if (link.notifId > 0) {
+            viewModel.repo.markNotificationRead(link.notifId)
+            viewModel.decrementNotifCount()
+        }
+        when {
+            link.type == "call" && link.callId > 0 && link.callChannel.isNotBlank() -> {
+                viewModel.dismissIncomingCall()
+                navigate(
+                    InfluxRoutes.callScreen(
+                        callId = link.callId,
+                        channel = link.callChannel,
+                        name = link.callName.ifBlank { "مستخدم" },
+                        callType = link.callType.ifBlank { "audio" },
+                        incoming = true
+                    )
+                )
+            }
+            link.type == "live_stream" -> {
+                val uuid = link.streamUuid.ifBlank {
+                    if (link.userId > 0) viewModel.modulesRepo.getActiveLiveStreamForUser(link.userId)?.uuid.orEmpty()
+                    else ""
+                }
+                if (uuid.isNotBlank()) navigate(InfluxRoutes.liveRoom(uuid))
+                else navigate(InfluxRoutes.LIVE_STREAMS)
+            }
+            link.type == "friend_request" -> navigate(InfluxRoutes.friends(0))
+            link.type == "friend_accepted" || link.type == "friend_rejected" || link.type == "follow" -> {
+                if (link.userId > 0) navigate(InfluxRoutes.profile(link.userId))
+                else navigate(InfluxRoutes.friends(2))
+            }
+            link.postId > 0 -> navigate(InfluxRoutes.singlePost(link.postId))
+            link.groupId > 0 -> navigate(InfluxRoutes.groupDetails(link.groupId))
+            link.userId > 0 -> navigate(InfluxRoutes.profile(link.userId))
         }
     }
 
@@ -495,6 +572,20 @@ private fun InfluxMainNavHost(
 
         composable(InfluxRoutes.LIVE_STREAMS) {
             LiveStreamsScreen(viewModel = viewModel, onBack = goBack, onNavigate = navigate)
+        }
+
+        composable(
+            route = InfluxRoutes.FRIENDS,
+            arguments = listOf(navArgument("tab") { type = NavType.IntType; defaultValue = 0 })
+        ) { backStack ->
+            val tab = backStack.arguments?.getInt("tab") ?: 0
+            FriendsScreen(
+                viewModel = viewModel,
+                onNavigate = navigate,
+                initialTab = tab,
+                showTopBar = true,
+                onBack = goBack
+            )
         }
 
         composable(

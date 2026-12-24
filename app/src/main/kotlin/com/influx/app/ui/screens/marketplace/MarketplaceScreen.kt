@@ -53,6 +53,7 @@ fun MarketplaceScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val selectedCountry by viewModel.selectedCountry.collectAsState()
+    val currentUser by viewModel.currentUser.collectAsState()
 
     var categories by remember { mutableStateOf<List<CategoryModel>>(emptyList()) }
     var selectedCategoryId by remember { mutableStateOf<Int?>(null) }
@@ -204,8 +205,10 @@ fun MarketplaceScreen(
     }
 
     selectedProduct?.let { prod ->
+        val isOwnListing = currentUser?.id != null && currentUser?.id == prod.sellerId
         ProductDetailDialog(
             product = prod,
+            canMessageSeller = !isOwnListing && prod.sellerId > 0,
             onDismiss = { selectedProduct = null },
             onToggleSave = {
                 scope.launch {
@@ -216,7 +219,7 @@ fun MarketplaceScreen(
             },
             onMessageSeller = {
                 selectedProduct = null
-                if (prod.sellerId > 0) {
+                if (!isOwnListing && prod.sellerId > 0) {
                     onNavigate(
                         InfluxRoutes.chat(
                             conversationId = 0,
@@ -299,6 +302,7 @@ private fun ProductGridCard(
 @Composable
 private fun ProductDetailDialog(
     product: ProductModel,
+    canMessageSeller: Boolean,
     onDismiss: () -> Unit,
     onToggleSave: () -> Unit,
     onMessageSeller: () -> Unit
@@ -336,11 +340,13 @@ private fun ProductDetailDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = onMessageSeller,
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)
-            ) {
-                Text(AppStrings.tr("messages"), color = Color.White)
+            if (canMessageSeller) {
+                Button(
+                    onClick = onMessageSeller,
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)
+                ) {
+                    Text(AppStrings.tr("messages"), color = Color.White)
+                }
             }
         },
         dismissButton = {

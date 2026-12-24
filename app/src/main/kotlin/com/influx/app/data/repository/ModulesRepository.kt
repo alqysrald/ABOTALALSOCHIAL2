@@ -352,8 +352,11 @@ class ModulesRepository(
             val row = arr.optJSONObject(i) ?: continue
             val convId = row.optIntSafe("id")
             val oneId = row.optIntSafe("user_one_id")
+            val twoId = row.optIntSafe("user_two_id")
+            if (oneId == twoId) continue
             val otherObj = if (oneId == myId) row.optJSONObject("user_two") else row.optJSONObject("user_one")
             val other = otherObj?.let { UserModel.fromJson(it) } ?: continue
+            if (other.id == myId) continue
 
             val lastMsgRes = supabase.select(
                 "messages",
@@ -439,12 +442,18 @@ class ModulesRepository(
     ): RepoResult<ChatMessageModel?> {
         val myId = myProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (userId != null && userId == myId) return RepoResult.Error("لا يمكنك مراسلة نفسك")
         var convId = conversationId
         if (convId == null && userId != null) {
             val started = startConversation(userId)
+            if (started is RepoResult.Error) return RepoResult.Error(started.message)
             if (started is RepoResult.Success) convId = started.data?.id
         }
-        if (convId == null) return RepoResult.Error("المحادثة غير موجودة")
+        if (convId == null || convId <= 0) return RepoResult.Error("المحادثة غير موجودة")
+        if (!isRoom) {
+            val peer = getConversationPeer(convId)
+            if (peer != null && peer.id == myId) return RepoResult.Error("لا يمكنك مراسلة نفسك")
+        }
 
         var attUrl: String? = null
         var attType: String? = null
@@ -484,6 +493,8 @@ class ModulesRepository(
     suspend fun startConversation(userId: Int): RepoResult<ConversationModel?> {
         val myId = myProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (userId <= 0) return RepoResult.Error("المستخدم غير صالح")
+        if (userId == myId) return RepoResult.Error("لا يمكنك مراسلة نفسك")
         val one = minOf(myId, userId)
         val two = maxOf(myId, userId)
         val existing = supabase.select("conversations", listOf("user_one_id" to "eq.$one", "user_two_id" to "eq.$two", "limit" to "1"))
@@ -518,8 +529,10 @@ class ModulesRepository(
         )
         val row = res.jsonArray?.optJSONObject(0) ?: return null
         val oneId = row.optIntSafe("user_one_id")
+        val twoId = row.optIntSafe("user_two_id")
+        if (oneId == twoId) return null
         val peerObj = if (oneId == myId) row.optJSONObject("user_two") else row.optJSONObject("user_one")
-        return peerObj?.let { UserModel.fromJson(it) }
+        return peerObj?.let { UserModel.fromJson(it) }?.takeIf { it.id != myId }
     }
 
     // ---- Audio/Video Calls (Supabase Signaling + Agora RTC) ----
@@ -540,7 +553,10 @@ class ModulesRepository(
         val out = mutableListOf<CallLogItem>()
         for (i in 0 until arr.length()) {
             val row = arr.optJSONObject(i) ?: continue
-            val isOutgoing = row.optIntSafe("caller_id") == myId
+            val callerId = row.optIntSafe("caller_id")
+            val calleeId = row.optIntSafe("callee_id")
+            if (callerId == calleeId) continue
+            val isOutgoing = callerId == myId
             val peer = if (isOutgoing) row.optJSONObject("callee") else row.optJSONObject("caller")
             val name = peer?.optStr("name") ?: "مستخدم"
             val secs = row.optIntSafe("duration_seconds")
@@ -564,6 +580,8 @@ class ModulesRepository(
     suspend fun startCall(calleeId: Int, callType: String): RepoResult<IncomingCallModel> {
         val myId = myProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (calleeId <= 0) return RepoResult.Error("المستخدم غير صالح")
+        if (calleeId == myId) return RepoResult.Error("لا يمكنك الاتصال بنفسك")
         val channelName = "call_${minOf(myId, calleeId)}_${maxOf(myId, calleeId)}_${System.currentTimeMillis()}"
         val body = JSONObject().apply {
             put("caller_id", myId)
@@ -585,6 +603,7 @@ class ModulesRepository(
             "calls",
             listOf(
                 "callee_id" to "eq.$myId",
+                "caller_id" to "neq.$myId",
                 "status" to "eq.ringing",
                 "select" to "*,caller:profiles!calls_caller_id_fkey(id,name,avatar)",
                 "order" to "created_at.desc",
@@ -592,7 +611,8 @@ class ModulesRepository(
             )
         )
         val row = res.jsonArray?.optJSONObject(0) ?: return null
-        return IncomingCallModel.fromJson(row)
+        val call = IncomingCallModel.fromJson(row)
+        return call.takeIf { it.callerId != myId }
     }
 
     suspend fun getCallStatus(callId: Int): String? {
@@ -620,11 +640,12 @@ class ModulesRepository(
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
         val uuid = UUID.randomUUID().toString()
         val channel = "live_${myId}_${uuid.take(8)}"
+        val cleanTitle = title.ifBlank { "بث مباشر" }
         val body = JSONObject().apply {
             put("uuid", uuid)
             put("user_id", myId)
             put("channel_name", channel)
-            put("title", title.ifBlank { "بث مباشر" })
+            put("title", cleanTitle)
             if (!description.isNullOrBlank()) put("description", description)
             put("category", category)
             put("status", "live")
@@ -634,7 +655,53 @@ class ModulesRepository(
         val res = supabase.insert("live_streams", body)
         val row = res.jsonArray?.optJSONObject(0)
             ?: return RepoResult.Error(res.errorMessage ?: "تعذر بدء البث المباشر")
+        // Notify accepted friends that this user started a live stream
+        runCatching {
+            val fRes = supabase.select(
+                "friendships",
+                listOf(
+                    "status" to "eq.accepted",
+                    "or" to "(sender_id.eq.$myId,receiver_id.eq.$myId)",
+                    "select" to "sender_id,receiver_id",
+                    "limit" to "50"
+                )
+            )
+            val notified = mutableSetOf<Int>()
+            fRes.jsonArray?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val f = arr.optJSONObject(i) ?: continue
+                    val s = f.optIntSafe("sender_id")
+                    val r = f.optIntSafe("receiver_id")
+                    val friendId = if (s == myId) r else s
+                    if (friendId > 0 && friendId != myId && notified.add(friendId)) {
+                        supabase.insert(
+                            "notifications",
+                            JSONObject()
+                                .put("user_id", friendId)
+                                .put("actor_id", myId)
+                                .put("type", "live_stream")
+                                .put("message", "بدأ بثاً مباشراً: $cleanTitle"),
+                            preferReturn = false
+                        )
+                    }
+                }
+            }
+        }
         return RepoResult.Success(LiveStreamModel.fromJson(row))
+    }
+
+    suspend fun getActiveLiveStreamForUser(userId: Int): LiveStreamModel? {
+        if (userId <= 0) return null
+        val res = supabase.select(
+            "live_streams",
+            listOf(
+                "user_id" to "eq.$userId",
+                "status" to "eq.live",
+                "order" to "created_at.desc",
+                "limit" to "1"
+            )
+        )
+        return res.jsonArray?.optJSONObject(0)?.let { LiveStreamModel.fromJson(it) }
     }
 
     suspend fun getLiveStreamByUuid(uuid: String): LiveStreamModel? {

@@ -228,26 +228,40 @@ fun ChatScreen(
     val ext = LocalInfluxColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentUser by viewModel.currentUser.collectAsState()
+    val myId = currentUser?.id ?: 0
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var activeConvId by remember { mutableIntStateOf(conversationId) }
+    var resolvedPeerId by remember { mutableIntStateOf(otherUserId) }
     var messages by remember { mutableStateOf<List<ChatMessageModel>>(emptyList()) }
     var inputText by remember { mutableStateOf("") }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var isSending by remember { mutableStateOf(false) }
+    val isSelfChat = !isRoom && myId > 0 && resolvedPeerId == myId
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) pendingUri = uri
     }
 
-    LaunchedEffect(activeConvId, otherUserId) {
+    LaunchedEffect(activeConvId, otherUserId, myId) {
+        if (!isRoom && otherUserId > 0 && myId > 0 && otherUserId == myId) {
+            resolvedPeerId = myId
+            return@LaunchedEffect
+        }
         if (activeConvId <= 0 && otherUserId > 0) {
-            val started = viewModel.modulesRepo.startConversation(otherUserId)
-            if (started is RepoResult.Success && started.data != null) {
-                activeConvId = started.data.id
+            when (val started = viewModel.modulesRepo.startConversation(otherUserId)) {
+                is RepoResult.Success -> started.data?.let {
+                    activeConvId = it.id
+                    resolvedPeerId = it.otherUserId
+                }
+                is RepoResult.Error -> snackbarHostState.showSnackbar(started.message)
             }
+        } else if (!isRoom && activeConvId > 0 && resolvedPeerId <= 0) {
+            viewModel.modulesRepo.getConversationPeer(activeConvId)?.let { resolvedPeerId = it.id }
         }
         while (isActive) {
-            if (activeConvId > 0) {
+            if (activeConvId > 0 && !isSelfChat) {
                 val res = viewModel.modulesRepo.getMessages(activeConvId, isRoom)
                 if (res is RepoResult.Success) {
                     messages = res.data
@@ -260,6 +274,7 @@ fun ChatScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -269,7 +284,7 @@ fun ChatScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable {
-                            if (!isRoom && otherUserId > 0) onNavigate(InfluxRoutes.profile(otherUserId))
+                            if (!isRoom && resolvedPeerId > 0) onNavigate(InfluxRoutes.profile(resolvedPeerId))
                         }
                     )
                 },
@@ -279,25 +294,27 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    if (!isRoom) {
+                    if (!isRoom && !isSelfChat) {
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    val peerId = if (otherUserId > 0) otherUserId
+                                    val peerId = if (resolvedPeerId > 0) resolvedPeerId
                                     else viewModel.modulesRepo.getConversationPeer(activeConvId)?.id ?: 0
-                                    if (peerId > 0) {
-                                        val res = viewModel.modulesRepo.startCall(peerId, "audio")
-                                        if (res is RepoResult.Success) {
-                                            onNavigate(
-                                                InfluxRoutes.callScreen(
-                                                    callId = res.data.id,
-                                                    channel = res.data.channelName,
-                                                    name = title,
-                                                    callType = "audio",
-                                                    incoming = false
-                                                )
+                                    if (peerId <= 0 || peerId == myId) {
+                                        snackbarHostState.showSnackbar("لا يمكنك الاتصال بنفسك")
+                                        return@launch
+                                    }
+                                    when (val res = viewModel.modulesRepo.startCall(peerId, "audio")) {
+                                        is RepoResult.Success -> onNavigate(
+                                            InfluxRoutes.callScreen(
+                                                callId = res.data.id,
+                                                channel = res.data.channelName,
+                                                name = title,
+                                                callType = "audio",
+                                                incoming = false
                                             )
-                                        }
+                                        )
+                                        is RepoResult.Error -> snackbarHostState.showSnackbar(res.message)
                                     }
                                 }
                             },
@@ -308,21 +325,23 @@ fun ChatScreen(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    val peerId = if (otherUserId > 0) otherUserId
+                                    val peerId = if (resolvedPeerId > 0) resolvedPeerId
                                     else viewModel.modulesRepo.getConversationPeer(activeConvId)?.id ?: 0
-                                    if (peerId > 0) {
-                                        val res = viewModel.modulesRepo.startCall(peerId, "video")
-                                        if (res is RepoResult.Success) {
-                                            onNavigate(
-                                                InfluxRoutes.callScreen(
-                                                    callId = res.data.id,
-                                                    channel = res.data.channelName,
-                                                    name = title,
-                                                    callType = "video",
-                                                    incoming = false
-                                                )
+                                    if (peerId <= 0 || peerId == myId) {
+                                        snackbarHostState.showSnackbar("لا يمكنك الاتصال بنفسك")
+                                        return@launch
+                                    }
+                                    when (val res = viewModel.modulesRepo.startCall(peerId, "video")) {
+                                        is RepoResult.Success -> onNavigate(
+                                            InfluxRoutes.callScreen(
+                                                callId = res.data.id,
+                                                channel = res.data.channelName,
+                                                name = title,
+                                                callType = "video",
+                                                incoming = false
                                             )
-                                        }
+                                        )
+                                        is RepoResult.Error -> snackbarHostState.showSnackbar(res.message)
                                     }
                                 }
                             },
@@ -335,6 +354,24 @@ fun ChatScreen(
             )
         }
     ) { padding ->
+        if (isSelfChat) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Filled.Block, contentDescription = null, tint = AppColors.Error, modifier = Modifier.size(48.dp))
+                    Text("لا يمكنك مراسلة نفسك أو الاتصال بنفسك", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)) {
+                        Text("رجوع", color = Color.White)
+                    }
+                }
+            }
+            return@Scaffold
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()

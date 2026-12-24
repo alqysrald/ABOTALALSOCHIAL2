@@ -980,11 +980,25 @@ class InfluxRepository(
         }
         val res = supabase.insert("posts", body)
         if (!res.isSuccess) return RepoResult.Error(res.errorMessage ?: "فشل المشاركة")
-        // Increment shares_count safely
+        // Increment shares_count safely and notify original post owner
         runCatching {
-            val orig = supabase.select("posts", listOf("id" to "eq.$postId", "select" to "shares_count", "limit" to "1"))
-            val cnt = orig.jsonArray?.optJSONObject(0)?.optIntSafe("shares_count") ?: 0
+            val orig = supabase.select("posts", listOf("id" to "eq.$postId", "select" to "user_id,shares_count", "limit" to "1"))
+            val origRow = orig.jsonArray?.optJSONObject(0)
+            val cnt = origRow?.optIntSafe("shares_count") ?: 0
+            val ownerId = origRow?.optIntSafe("user_id") ?: 0
             supabase.update("posts", listOf("id" to "eq.$postId"), JSONObject().put("shares_count", cnt + 1))
+            if (ownerId > 0 && ownerId != myId) {
+                supabase.insert(
+                    "notifications",
+                    JSONObject()
+                        .put("user_id", ownerId)
+                        .put("actor_id", myId)
+                        .put("type", "share")
+                        .put("post_id", postId)
+                        .put("message", "شارك منشورك"),
+                    preferReturn = false
+                )
+            }
         }
         val row = res.jsonArray?.optJSONObject(0)
         return RepoResult.Success(row?.let { PostModel.fromJson(it) })
@@ -1364,6 +1378,7 @@ class InfluxRepository(
     suspend fun sendFriendRequest(userId: Int): RepoResult<Boolean> {
         val myId = ensureProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (userId <= 0 || userId == myId) return RepoResult.Error("لا يمكنك إرسال طلب صداقة لنفسك")
         val res = supabase.upsert(
             "friendships",
             JSONObject().put("sender_id", myId).put("receiver_id", userId).put("status", "pending"),
@@ -1372,7 +1387,8 @@ class InfluxRepository(
         if (res.isSuccess) {
             supabase.insert(
                 "notifications",
-                JSONObject().put("user_id", userId).put("actor_id", myId).put("type", "friend_request").put("message", "أرسل لك طلب صداقة")
+                JSONObject().put("user_id", userId).put("actor_id", myId).put("type", "friend_request").put("message", "أرسل لك طلب صداقة"),
+                preferReturn = false
             )
             return RepoResult.Success(true)
         }
@@ -1382,19 +1398,103 @@ class InfluxRepository(
     suspend fun acceptFriendRequest(userId: Int): RepoResult<Boolean> {
         val myId = ensureProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (userId <= 0 || userId == myId) return RepoResult.Error("طلب غير صالح")
         val res = supabase.update(
             "friendships",
             listOf("sender_id" to "eq.$userId", "receiver_id" to "eq.$myId"),
             JSONObject().put("status", "accepted")
         )
-        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل القبول")
+        if (res.isSuccess) {
+            runCatching {
+                supabase.insert(
+                    "notifications",
+                    JSONObject()
+                        .put("user_id", userId)
+                        .put("actor_id", myId)
+                        .put("type", "friend_accepted")
+                        .put("message", "وافق على طلب صداقتك"),
+                    preferReturn = false
+                )
+            }
+            return RepoResult.Success(true)
+        }
+        return RepoResult.Error(res.errorMessage ?: "فشل القبول")
     }
 
     suspend fun rejectFriendRequest(userId: Int): RepoResult<Boolean> {
         val myId = ensureProfileId()
         if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (userId <= 0 || userId == myId) return RepoResult.Error("طلب غير صالح")
         val res = supabase.delete("friendships", listOf("sender_id" to "eq.$userId", "receiver_id" to "eq.$myId"))
-        return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل الرفض")
+        if (res.isSuccess) {
+            runCatching {
+                supabase.insert(
+                    "notifications",
+                    JSONObject()
+                        .put("user_id", userId)
+                        .put("actor_id", myId)
+                        .put("type", "friend_rejected")
+                        .put("message", "اعتذر عن قبول طلب صداقتك"),
+                    preferReturn = false
+                )
+            }
+            return RepoResult.Success(true)
+        }
+        return RepoResult.Error(res.errorMessage ?: "فشل الرفض")
+    }
+
+    suspend fun isFollowingUser(targetUserId: Int): Boolean {
+        val myId = ensureProfileId()
+        if (myId <= 0 || targetUserId <= 0 || targetUserId == myId) return false
+        val res = supabase.select(
+            "user_follows",
+            listOf("follower_id" to "eq.$myId", "following_id" to "eq.$targetUserId", "select" to "id", "limit" to "1")
+        )
+        if (!res.isSuccess) return false
+        return (res.jsonArray?.length() ?: 0) > 0
+    }
+
+    suspend fun toggleFollowUser(targetUserId: Int): RepoResult<Boolean> {
+        val myId = ensureProfileId()
+        if (myId <= 0) return RepoResult.Error("يرجى تسجيل الدخول")
+        if (targetUserId <= 0 || targetUserId == myId) return RepoResult.Error("لا يمكنك متابعة نفسك")
+        val check = supabase.select(
+            "user_follows",
+            listOf("follower_id" to "eq.$myId", "following_id" to "eq.$targetUserId", "select" to "id", "limit" to "1")
+        )
+        if (!check.isSuccess && (check.statusCode == 404 || check.rawBody.contains("PGRST205"))) {
+            return RepoResult.Error("يرجى تشغيل ملف تحديث قاعدة البيانات supabase_schema_v2_upgrade.sql لتفعيل المتابعة.")
+        }
+        val exists = (check.jsonArray?.length() ?: 0) > 0
+        return if (exists) {
+            val del = supabase.delete(
+                "user_follows",
+                listOf("follower_id" to "eq.$myId", "following_id" to "eq.$targetUserId")
+            )
+            if (del.isSuccess) RepoResult.Success(false) else RepoResult.Error(del.errorMessage ?: "تعذر إلغاء المتابعة")
+        } else {
+            val ins = supabase.upsert(
+                "user_follows",
+                JSONObject().put("follower_id", myId).put("following_id", targetUserId),
+                onConflict = "follower_id,following_id"
+            )
+            if (ins.isSuccess) {
+                runCatching {
+                    supabase.insert(
+                        "notifications",
+                        JSONObject()
+                            .put("user_id", targetUserId)
+                            .put("actor_id", myId)
+                            .put("type", "follow")
+                            .put("message", "بدأ بمتابعتك"),
+                        preferReturn = false
+                    )
+                }
+                RepoResult.Success(true)
+            } else {
+                RepoResult.Error(ins.errorMessage ?: "تعذرت المتابعة")
+            }
+        }
     }
 
     suspend fun cancelFriendRequest(userId: Int): RepoResult<Boolean> {
@@ -1434,6 +1534,8 @@ class InfluxRepository(
         for (i in 0 until arr.length()) {
             val row = arr.optJSONObject(i) ?: continue
             val actor = row.optJSONObject("actor")
+            val actorId = actor?.optIntSafe("id") ?: row.optIntSafe("actor_id")
+            if (actorId == myId) continue
             list.add(
                 NotificationModel(
                     id = row.optIntSafe("id"),
@@ -1446,7 +1548,7 @@ class InfluxRepository(
                     time = row.optStr("created_at")?.replace("T", " ")?.substringBefore(".") ?: "",
                     postId = if (row.has("post_id") && !row.isNull("post_id")) row.optIntSafe("post_id") else null,
                     groupId = if (row.has("group_id") && !row.isNull("group_id")) row.optIntSafe("group_id") else null,
-                    userId = actor?.optIntSafe("id")
+                    userId = actorId.takeIf { it > 0 }
                 )
             )
         }

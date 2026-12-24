@@ -111,6 +111,83 @@ SET app_name = 'ABOTALAL',
     updated_at = NOW()
 WHERE id = 1;
 
+-- 6) User follows table (profiles follow/unfollow + counters trigger)
+CREATE TABLE IF NOT EXISTS public.user_follows (
+  id BIGSERIAL PRIMARY KEY,
+  follower_id BIGINT NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  following_id BIGINT NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (follower_id, following_id),
+  CHECK (follower_id <> following_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_follows_follower ON public.user_follows(follower_id);
+CREATE INDEX IF NOT EXISTS idx_user_follows_following ON public.user_follows(following_id);
+
+ALTER TABLE public.user_follows ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "user_follows_select_all" ON public.user_follows;
+CREATE POLICY "user_follows_select_all" ON public.user_follows
+  FOR SELECT USING (TRUE);
+
+DROP POLICY IF EXISTS "user_follows_insert_own" ON public.user_follows;
+CREATE POLICY "user_follows_insert_own" ON public.user_follows
+  FOR INSERT WITH CHECK (follower_id = public.current_profile_id() AND follower_id <> following_id);
+
+DROP POLICY IF EXISTS "user_follows_delete_own" ON public.user_follows;
+CREATE POLICY "user_follows_delete_own" ON public.user_follows
+  FOR DELETE USING (follower_id = public.current_profile_id());
+
+CREATE OR REPLACE FUNCTION public.handle_user_follow_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE public.profiles SET followers_count = followers_count + 1 WHERE id = NEW.following_id;
+    UPDATE public.profiles SET following_count = following_count + 1 WHERE id = NEW.follower_id;
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    UPDATE public.profiles SET followers_count = GREATEST(0, followers_count - 1) WHERE id = OLD.following_id;
+    UPDATE public.profiles SET following_count = GREATEST(0, following_count - 1) WHERE id = OLD.follower_id;
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_user_follow_change ON public.user_follows;
+CREATE TRIGGER on_user_follow_change
+  AFTER INSERT OR DELETE ON public.user_follows
+  FOR EACH ROW EXECUTE FUNCTION public.handle_user_follow_change();
+
+-- 7) Optional stream_uuid column on notifications for direct live-stream deep linking
+ALTER TABLE public.notifications
+  ADD COLUMN IF NOT EXISTS stream_uuid TEXT;
+
+-- 8) Prevent new self-conversations and self-calls at the database level
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'conversations_no_self_chat'
+  ) THEN
+    ALTER TABLE public.conversations
+      ADD CONSTRAINT conversations_no_self_chat CHECK (user_one_id <> user_two_id) NOT VALID;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'calls_no_self_call'
+  ) THEN
+    ALTER TABLE public.calls
+      ADD CONSTRAINT calls_no_self_call CHECK (caller_id <> callee_id) NOT VALID;
+  END IF;
+END $$;
+
 -- Note: After running this migration, enter your LiveKit API Secret in either:
 --   (a) Supabase Edge Function Secrets: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET
 --   (b) Or via ABOTALAL Admin Panel -> Agora & LiveKit -> Secret field (admin RLS protected)
+-- And make sure Agora App ID is a valid 32-character hexadecimal App ID from Agora Console
+-- (do NOT paste the 15-character LiveKit API Key into Agora App ID).
+

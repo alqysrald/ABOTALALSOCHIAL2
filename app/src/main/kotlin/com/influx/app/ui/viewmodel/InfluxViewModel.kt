@@ -128,10 +128,23 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
     private val _incomingCall = MutableStateFlow<IncomingCallModel?>(null)
     val incomingCall: StateFlow<IncomingCallModel?> = _incomingCall.asStateFlow()
 
+    private val _pendingDeepLink = MutableStateFlow<com.influx.app.utils.NotificationDeepLink?>(null)
+    val pendingDeepLink: StateFlow<com.influx.app.utils.NotificationDeepLink?> = _pendingDeepLink.asStateFlow()
+
     val agoraAppId: String
         get() = _appControl.value?.agoraAppId.orEmpty()
 
     private var pollingJob: Job? = null
+    private val seenNotifKeys = mutableSetOf<String>()
+    private var loadedSeenForUserId = 0
+
+    fun setPendingDeepLink(link: com.influx.app.utils.NotificationDeepLink?) {
+        _pendingDeepLink.value = link
+    }
+
+    fun consumePendingDeepLink() {
+        _pendingDeepLink.value = null
+    }
 
     init {
         supabase.onTokensUpdated = { access, refresh, uid ->
@@ -371,6 +384,9 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
             _unreadNotifCount.value = 0
             _unreadMsgCount.value = 0
             _incomingCall.value = null
+            _pendingDeepLink.value = null
+            seenNotifKeys.clear()
+            loadedSeenForUserId = 0
             _startupState.value = StartupDestination.Auth
         }
     }
@@ -523,11 +539,57 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
     private fun startNotificationPolling() {
         pollingJob?.cancel()
         pollingJob = viewModelScope.launch {
+            val appCtx = getApplication<Application>().applicationContext
+            com.influx.app.utils.AppNotificationManager.ensureChannels(appCtx)
+
             while (isActive) {
                 runCatching {
+                    val myId = _currentUser.value?.id ?: supabase.currentProfileId
+                    if (myId > 0 && loadedSeenForUserId != myId) {
+                        seenNotifKeys.clear()
+                        seenNotifKeys.addAll(prefs.getNotifiedEventKeys(myId))
+                        loadedSeenForUserId = myId
+                    }
+
                     val (nCount, mCount) = repo.getNotificationCounts()
                     _unreadNotifCount.value = nCount
                     _unreadMsgCount.value = mCount
+
+                    // Poll unread notifications & active live streams for deduplicated system notifications
+                    if (myId > 0) {
+                        val seeded = prefs.hasSeededNotifications(myId)
+                        val unreadRes = repo.getNotifications(page = 1, filter = "unread")
+                        val unreadList = (unreadRes as? RepoResult.Success)?.data?.first.orEmpty()
+                        val liveList = runCatching { repo.getActiveLiveStreams() }.getOrDefault(emptyList())
+
+                        var keysChanged = false
+                        if (!seeded) {
+                            unreadList.forEach { n -> seenNotifKeys.add("notif_${n.id}") }
+                            liveList.forEach { s -> if (s.uuid.isNotBlank()) seenNotifKeys.add("live_${s.uuid}") }
+                            prefs.saveNotifiedEventKeys(myId, seenNotifKeys)
+                            prefs.setNotificationsSeeded(myId, true)
+                        } else {
+                            unreadList.asReversed().forEach { n ->
+                                if (n.userId == myId) return@forEach
+                                val key = "notif_${n.id}"
+                                if (seenNotifKeys.add(key)) {
+                                    keysChanged = true
+                                    com.influx.app.utils.AppNotificationManager.showForModel(appCtx, n)
+                                }
+                            }
+                            liveList.forEach { s ->
+                                if (s.userId == myId || s.uuid.isBlank()) return@forEach
+                                val key = "live_${s.uuid}"
+                                if (seenNotifKeys.add(key)) {
+                                    keysChanged = true
+                                    com.influx.app.utils.AppNotificationManager.showLiveStream(appCtx, s)
+                                }
+                            }
+                            if (keysChanged) {
+                                prefs.saveNotifiedEventKeys(myId, seenNotifKeys)
+                            }
+                        }
+                    }
 
                     val latestId = _feedState.value.latestPostId
                     if (latestId != null && latestId > 0) {
@@ -538,7 +600,16 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     val incoming = modulesRepo.pollIncomingCall()
-                    _incomingCall.value = incoming
+                    if (incoming != null && incoming.callerId != myId) {
+                        val callKey = "call_${incoming.id}"
+                        if (seenNotifKeys.add(callKey)) {
+                            if (myId > 0) prefs.saveNotifiedEventKeys(myId, seenNotifKeys)
+                            com.influx.app.utils.AppNotificationManager.showIncomingCall(appCtx, incoming)
+                        }
+                        _incomingCall.value = incoming
+                    } else {
+                        _incomingCall.value = null
+                    }
                 }
                 delay(6_000)
             }

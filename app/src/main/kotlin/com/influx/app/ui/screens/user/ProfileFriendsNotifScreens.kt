@@ -69,6 +69,7 @@ fun ProfileScreen(
     var isUploadingPhoto by remember { mutableStateOf(false) }
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Posts, 1 = Photos, 2 = Videos
     var mediaUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isFollowing by remember { mutableStateOf(false) }
 
     // Keep self profile synced instantly after EditProfileScreen saves
     LaunchedEffect(currentUser, isSelf) {
@@ -120,6 +121,9 @@ fun ProfileScreen(
                 relation = res.data.second
             }
             is RepoResult.Error -> Unit
+        }
+        if (!isSelf && targetId > 0) {
+            isFollowing = viewModel.repo.isFollowingUser(targetId)
         }
         when (selectedSubTab) {
             0 -> {
@@ -313,12 +317,25 @@ fun ProfileScreen(
                                 Button(
                                     onClick = {
                                         scope.launch {
+                                            if (targetId == currentUser?.id) return@launch
                                             when (relation) {
                                                 "friends" -> viewModel.repo.unfriend(targetId)
-                                                "sent" -> viewModel.repo.cancelFriendRequest(targetId)
-                                                else -> viewModel.repo.sendFriendRequest(targetId)
+                                                "sent", "pending_sent" -> viewModel.repo.cancelFriendRequest(targetId)
+                                                "pending_received" -> {
+                                                    if (viewModel.repo.acceptFriendRequest(targetId) is RepoResult.Success) {
+                                                        relation = "friends"
+                                                        return@launch
+                                                    }
+                                                }
+                                                else -> {
+                                                    val r = viewModel.repo.sendFriendRequest(targetId)
+                                                    if (r is RepoResult.Error) {
+                                                        snackbarHostState.showSnackbar(r.message)
+                                                        return@launch
+                                                    }
+                                                }
                                             }
-                                            relation = if (relation == "friends" || relation == "sent") "none" else "sent"
+                                            relation = if (relation == "friends" || relation == "sent" || relation == "pending_sent") "none" else "sent"
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary),
@@ -328,24 +345,52 @@ fun ProfileScreen(
                                     Text(
                                         when (relation) {
                                             "friends" -> AppStrings.tr("unfriend")
-                                            "sent" -> AppStrings.tr("cancel")
+                                            "sent", "pending_sent" -> AppStrings.tr("cancel")
+                                            "pending_received" -> AppStrings.tr("accept")
                                             else -> AppStrings.tr("add_friend")
-                                        }
+                                        },
+                                        maxLines = 1
                                     )
                                 }
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val res = viewModel.modulesRepo.startConversation(targetId)
-                                            if (res is RepoResult.Success && res.data != null) {
-                                                onNavigate(InfluxRoutes.chat(res.data.id, u?.name ?: "Chat", false, targetId))
+                                            when (val r = viewModel.repo.toggleFollowUser(targetId)) {
+                                                is RepoResult.Success -> {
+                                                    isFollowing = r.data
+                                                    val delta = if (r.data) 1 else -1
+                                                    profileUser = profileUser?.let {
+                                                        it.copy(followersCount = (it.followersCount + delta).coerceAtLeast(0))
+                                                    }
+                                                }
+                                                is RepoResult.Error -> snackbarHostState.showSnackbar(r.message)
                                             }
                                         }
                                     },
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).testTag("profile_follow_button")
                                 ) {
-                                    Text(AppStrings.tr("messages"))
+                                    Text(if (isFollowing) "متابع ✓" else "متابعة", maxLines = 1)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            if (targetId == currentUser?.id) return@launch
+                                            when (val res = viewModel.modulesRepo.startConversation(targetId)) {
+                                                is RepoResult.Success -> res.data?.let {
+                                                    onNavigate(InfluxRoutes.chat(it.id, u?.name ?: "Chat", false, targetId))
+                                                }
+                                                is RepoResult.Error -> snackbarHostState.showSnackbar(res.message)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, ext.divider, RoundedCornerShape(12.dp))
+                                        .testTag("profile_message_button")
+                                ) {
+                                    Icon(Icons.Filled.ChatBubbleOutline, contentDescription = AppStrings.tr("messages"), tint = ext.primary)
                                 }
                             }
                         }
@@ -449,35 +494,41 @@ private fun ProfileInfoLine(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FriendsScreen(
     viewModel: InfluxViewModel,
-    onNavigate: (String) -> Unit
+    onNavigate: (String) -> Unit,
+    initialTab: Int = 0,
+    showTopBar: Boolean = false,
+    onBack: () -> Unit = {}
 ) {
     val ext = LocalInfluxColors.current
     val scope = rememberCoroutineScope()
     val currentUser by viewModel.currentUser.collectAsState()
+    val myId = currentUser?.id ?: 0
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 Requests, 1 Suggestions, 2 Friends
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) } // 0 Requests, 1 Suggestions, 2 Friends
     var requests by remember { mutableStateOf<List<FriendRequestModel>>(emptyList()) }
     var suggestions by remember { mutableStateOf<List<UserModel>>(emptyList()) }
     var friends by remember { mutableStateOf<List<UserModel>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(myId) {
         isLoading = true
-        requests = viewModel.repo.getFriendRequests()
-        suggestions = viewModel.repo.getFriendSuggestions()
-        currentUser?.id?.let { uid -> friends = viewModel.repo.getFriends(uid) }
+        requests = viewModel.repo.getFriendRequests().filter { it.senderId != myId }
+        suggestions = viewModel.repo.getFriendSuggestions().filter { it.id != myId }
+        if (myId > 0) friends = viewModel.repo.getFriends(myId).filter { it.id != myId }
         isLoading = false
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        TabRow(selectedTabIndex = selectedTab, containerColor = ext.cardBg) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("${AppStrings.tr("friend_requests")} (${requests.size})", maxLines = 1) })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(AppStrings.tr("suggestions"), maxLines = 1) })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("${AppStrings.tr("friends")} (${friends.size})", maxLines = 1) })
-        }
+    val bodyContent: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            TabRow(selectedTabIndex = selectedTab, containerColor = ext.cardBg) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("${AppStrings.tr("friend_requests")} (${requests.size})", maxLines = 1) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(AppStrings.tr("suggestions"), maxLines = 1) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("${AppStrings.tr("friends")} (${friends.size})", maxLines = 1) })
+            }
 
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -593,6 +644,25 @@ fun FriendsScreen(
                 }
             }
         }
+        }
+    }
+
+    if (showTopBar) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    title = { Text(AppStrings.tr("friends"), fontWeight = FontWeight.Bold) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                )
+            }
+        ) { pad -> bodyContent(Modifier.padding(pad)) }
+    } else {
+        bodyContent(Modifier)
     }
 }
 
@@ -611,7 +681,7 @@ fun NotificationsScreen(
         scope.launch {
             isLoading = true
             when (val res = viewModel.repo.getNotifications(1, f)) {
-                is RepoResult.Success -> items = res.data.first
+                is RepoResult.Success -> items = res.data.first.distinctBy { it.id }
                 is RepoResult.Error -> Unit
             }
             isLoading = false
@@ -662,6 +732,18 @@ fun NotificationsScreen(
             LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
                 items(items, key = { it.id }) { notif ->
                     val bg = if (notif.isUnread) AppColors.Primary.copy(alpha = 0.08f) else ext.cardBg
+                    val (badgeIcon, badgeColor) = when (notif.type) {
+                        "reaction", "like" -> Icons.Filled.Favorite to AppColors.Error
+                        "comment" -> Icons.Filled.Comment to AppColors.Primary
+                        "share" -> Icons.Filled.Share to Color(0xFF0EA5E9)
+                        "follow" -> Icons.Filled.PersonAdd to Color(0xFF8B5CF6)
+                        "friend_request" -> Icons.Filled.GroupAdd to AppColors.Warning
+                        "friend_accepted" -> Icons.Filled.HowToReg to AppColors.Success
+                        "friend_rejected" -> Icons.Filled.PersonOff to ext.textSecondary
+                        "live_stream" -> Icons.Filled.LiveTv to Color.Red
+                        "story_reply" -> Icons.Filled.AutoStories to Color(0xFFEC4899)
+                        else -> Icons.Filled.Notifications to AppColors.Primary
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -673,18 +755,46 @@ fun NotificationsScreen(
                                     items = items.map { if (it.id == notif.id) it.copy(isUnread = false) else it }
                                 }
                                 when {
-                                    notif.postId != null -> onNavigate(InfluxRoutes.singlePost(notif.postId))
-                                    notif.groupId != null -> onNavigate(InfluxRoutes.groupDetails(notif.groupId))
-                                    notif.userId != null -> onNavigate(InfluxRoutes.profile(notif.userId))
+                                    notif.type == "live_stream" -> {
+                                        scope.launch {
+                                            val active = notif.userId?.let { viewModel.modulesRepo.getActiveLiveStreamForUser(it) }
+                                            if (active != null && active.uuid.isNotBlank()) {
+                                                onNavigate(InfluxRoutes.liveRoom(active.uuid))
+                                            } else {
+                                                onNavigate(InfluxRoutes.LIVE_STREAMS)
+                                            }
+                                        }
+                                    }
+                                    notif.type == "friend_request" -> onNavigate(InfluxRoutes.friends(0))
+                                    notif.type == "friend_accepted" || notif.type == "friend_rejected" || notif.type == "follow" -> {
+                                        if (notif.userId != null && notif.userId > 0) onNavigate(InfluxRoutes.profile(notif.userId))
+                                        else onNavigate(InfluxRoutes.friends(2))
+                                    }
+                                    notif.postId != null && notif.postId > 0 -> onNavigate(InfluxRoutes.singlePost(notif.postId))
+                                    notif.groupId != null && notif.groupId > 0 -> onNavigate(InfluxRoutes.groupDetails(notif.groupId))
+                                    notif.userId != null && notif.userId > 0 -> onNavigate(InfluxRoutes.profile(notif.userId))
                                 }
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CustomAvatar(imageUrl = notif.fullActorAvatar, name = notif.actorName, size = 44.dp)
+                        Box(modifier = Modifier.size(48.dp)) {
+                            CustomAvatar(imageUrl = notif.fullActorAvatar, name = notif.actorName, size = 44.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clip(CircleShape)
+                                    .background(badgeColor)
+                                    .border(1.5.dp, ext.cardBg, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(badgeIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
+                            }
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(notif.message, color = ext.textMain, fontSize = 14.sp)
+                            Text("${notif.actorName} ${notif.message}".trim(), color = ext.textMain, fontSize = 14.sp)
                             Text(notif.time, color = ext.textSecondary, fontSize = 11.sp)
                         }
                         if (notif.isUnread) {

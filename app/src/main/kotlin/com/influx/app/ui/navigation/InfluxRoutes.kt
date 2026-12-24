@@ -34,6 +34,7 @@ object InfluxRoutes {
     const val EDIT_PROFILE = "edit_profile"
     const val FAN_PAGES = "fan_pages"
     const val LIVE_STREAMS = "live_streams"
+    const val FRIENDS = "friends?tab={tab}"
     const val GROUP_DETAILS = "group/{groupId}"
     const val CUSTOM_PAGE = "custom_page/{slug}/{title}"
 
@@ -71,6 +72,7 @@ object InfluxRoutes {
     fun profile(userId: Int) = "profile/$userId"
     fun singlePost(postId: Int) = "post/$postId"
     fun groupDetails(groupId: Int) = "group/$groupId"
+    fun friends(tab: Int = 0) = "friends?tab=${tab.coerceIn(0, 2)}"
     fun chat(conversationId: Int, title: String, isRoom: Boolean, otherUserId: Int = 0): String {
         val safeTitle = java.net.URLEncoder.encode(title.ifBlank { "Chat" }, "UTF-8")
         return "chat/$conversationId/$safeTitle/$isRoom/$otherUserId"

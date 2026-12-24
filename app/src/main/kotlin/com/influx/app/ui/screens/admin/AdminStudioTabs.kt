@@ -1298,10 +1298,31 @@ internal fun AdminLiveEnginesTab(
                 OutlinedTextField(
                     value = agoraAppId,
                     onValueChange = { agoraAppId = it },
-                    label = { Text("Agora App ID") },
+                    label = { Text("Agora App ID (32 حرفاً hex)") },
                     singleLine = true,
+                    isError = agoraAppId.isNotBlank() && !com.influx.app.utils.AgoraRtcController.isValidAppId(agoraAppId),
                     modifier = Modifier.fillMaxWidth().testTag("admin_agora_input")
                 )
+                val trimmedAgora = agoraAppId.trim()
+                when {
+                    trimmedAgora.isBlank() -> Text(
+                        "ملاحظة: البث المباشر والمكالمات في التطبيق تعمل عبر Agora RTC. أدخل Agora App ID المكوّن من 32 حرفاً hex من لوحة Agora Console.",
+                        color = ext.textSecondary,
+                        fontSize = 11.sp
+                    )
+                    com.influx.app.utils.AgoraRtcController.isValidAppId(trimmedAgora) -> Text(
+                        "✓ صيغة Agora App ID صحيحة (32 حرفاً hex).",
+                        color = AppColors.Success,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    else -> Text(
+                        "⚠ قيمة غير صالحة: الطول الحالي ${trimmedAgora.length} حرفاً بدلاً من 32 حرفاً hex (لا تضع LiveKit API Key هنا).",
+                        color = AppColors.Error,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 

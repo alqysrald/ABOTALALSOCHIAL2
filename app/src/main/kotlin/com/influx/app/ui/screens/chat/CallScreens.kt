@@ -3,7 +3,7 @@ package com.influx.app.ui.screens.chat
 import android.Manifest
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,7 +52,9 @@ fun CallScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentUser by viewModel.currentUser.collectAsState()
-    val agoraAppId = viewModel.agoraAppId
+    val appControl by viewModel.appControl.collectAsState()
+    val agoraAppId = appControl?.agoraAppId.orEmpty()
+    val isAgoraValid = remember(agoraAppId) { AgoraRtcController.isValidAppId(agoraAppId) }
     val isVideo = callType == "video"
 
     var callStatus by remember { mutableStateOf(if (isIncoming) "accepted" else "ringing") }
@@ -60,6 +63,9 @@ fun CallScreen(
     var isSpeaker by remember { mutableStateOf(isVideo) }
     var isVideoDisabled by remember { mutableStateOf(!isVideo) }
     var remoteUid by remember { mutableIntStateOf(0) }
+    var remoteVideoActive by remember { mutableStateOf(false) }
+    var localVideoReady by remember { mutableStateOf(false) }
+    var rtcError by remember { mutableStateOf<String?>(null) }
     var rtcController by remember { mutableStateOf<AgoraRtcController?>(null) }
 
     val requiredPerms = remember(isVideo) {
@@ -82,6 +88,7 @@ fun CallScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshAppSettings()
         if (!hasPermissions) {
             permLauncher.launch(requiredPerms)
         }
@@ -132,24 +139,50 @@ fun CallScreen(
         }
     }
 
-    LaunchedEffect(hasPermissions, agoraAppId, channelName) {
-        if (!hasPermissions || agoraAppId.isBlank() || rtcController != null) return@LaunchedEffect
+    LaunchedEffect(hasPermissions, agoraAppId, channelName, currentUser?.id) {
+        if (!hasPermissions) return@LaunchedEffect
+        val me = currentUser ?: return@LaunchedEffect
+        if (!isAgoraValid) {
+            rtcController?.destroy()
+            rtcController = null
+            rtcError = if (agoraAppId.isBlank()) {
+                "يرجى إضافة Agora App ID من لوحة المسؤول لتشغيل المكالمات."
+            } else {
+                "قيمة Agora App ID غير صحيحة (طولها ${agoraAppId.trim().length} حرفاً بدلاً من 32 حرفاً hex). " +
+                    "يرجى تعديلها في لوحة المسؤول ← Agora و LiveKit."
+            }
+            return@LaunchedEffect
+        }
+        if (rtcController != null) return@LaunchedEffect
+        rtcError = null
         val ctrl = AgoraRtcController(
             context = context,
             appId = agoraAppId,
             isLiveBroadcast = false,
             isBroadcaster = true,
             isVideoEnabled = isVideo,
+            initialSpeakerEnabled = isSpeaker,
             onRemoteUserJoined = { uid ->
                 remoteUid = uid
                 callStatus = "accepted"
             },
             onRemoteUserOffline = { uid ->
-                if (remoteUid == uid) remoteUid = 0
-            }
+                if (remoteUid == uid) {
+                    remoteUid = 0
+                    remoteVideoActive = false
+                }
+            },
+            onRemoteVideoActive = { uid, active ->
+                if (uid == remoteUid || remoteUid == 0) {
+                    if (active) remoteUid = uid
+                    remoteVideoActive = active
+                }
+            },
+            onLocalVideoReady = { ready -> localVideoReady = ready },
+            onErrorMessage = { msg -> rtcError = msg }
         )
         ctrl.setSpeakerEnabled(isSpeaker)
-        ctrl.joinChannel(channelName, (currentUser?.id ?: 0).coerceAtLeast(1))
+        ctrl.joinChannel(channelName, me.id.coerceAtLeast(1))
         rtcController = ctrl
     }
 
@@ -185,11 +218,13 @@ fun CallScreen(
     ) {
         val ctrl = rtcController
         if (isVideo && ctrl != null && remoteUid != 0) {
-            AndroidView(
-                factory = { ctx -> SurfaceView(ctx).also { sv -> ctrl.attachRemoteVideo(sv, remoteUid) } },
-                update = { sv -> ctrl.attachRemoteVideo(sv, remoteUid) },
-                modifier = Modifier.fillMaxSize()
-            )
+            key("remote_$remoteUid") {
+                AndroidView(
+                    factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachRemoteVideo(tv, remoteUid) } },
+                    update = { tv -> ctrl.attachRemoteVideo(tv, remoteUid) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (isVideo && ctrl != null && !isVideoDisabled) {
@@ -199,18 +234,21 @@ fun CallScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(16.dp)
-                    .size(width = 110.dp, height = 155.dp)
+                    .size(width = 114.dp, height = 160.dp)
                     .border(2.dp, AppColors.Primary, RoundedCornerShape(14.dp))
             ) {
                 AndroidView(
-                    factory = { ctx -> SurfaceView(ctx).also { sv -> ctrl.attachLocalVideo(sv) } },
+                    factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachLocalVideo(tv) } },
+                    update = { tv ->
+                        if (!localVideoReady) ctrl.attachLocalVideo(tv)
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
 
-        // Caller Info Center Overlay (shown on audio calls or before remote video connects)
-        if (!isVideo || remoteUid == 0) {
+        // Caller Info Center Overlay (shown on audio calls or before remote video starts decoding)
+        if (!isVideo || remoteUid == 0 || !remoteVideoActive) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -222,12 +260,54 @@ fun CallScreen(
                 Text(peerName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 val statusLabel = when {
-                    agoraAppId.isBlank() -> "يرجى إضافة Agora App ID من لوحة المسؤول"
+                    !hasPermissions -> "يرجى السماح بصلاحية الميكروفون والكاميرا"
+                    !isAgoraValid -> "إعداد Agora App ID غير صالح"
                     callStatus == "accepted" || remoteUid != 0 ->
                         String.format("%02d:%02d", secondsElapsed / 60, secondsElapsed % 60)
                     else -> "جاري الاتصال..."
                 }
                 Text(statusLabel, color = AppColors.Primary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+
+                if (!hasPermissions) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = { permLauncher.launch(requiredPerms) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Primary)
+                    ) {
+                        Text("منح الصلاحيات", color = Color.White)
+                    }
+                }
+
+                if (rtcError != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        color = AppColors.Error.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = rtcError.orEmpty(),
+                            color = Color(0xFFFECACA),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        } else if (rtcError != null) {
+            Surface(
+                color = AppColors.Error.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = rtcError.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         }
 
@@ -273,7 +353,8 @@ fun CallScreen(
                     label = "تبديل",
                     bg = Color.White.copy(alpha = 0.16f)
                 ) {
-                    ctrl?.switchCamera()
+                    if (ctrl != null) ctrl.switchCamera()
+                    else rtcError = "الكاميرا غير جاهزة — تحقق من Agora App ID وصلاحية الكاميرا."
                 }
             }
 

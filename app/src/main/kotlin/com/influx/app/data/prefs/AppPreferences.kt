@@ -121,6 +121,37 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[key] = arr.toString() }
     }
 
+    suspend fun hasSeededNotifications(userId: Int): Boolean {
+        if (userId <= 0) return false
+        return context.dataStore.data.first()[booleanPreferencesKey("notif_seeded_$userId")] ?: false
+    }
+
+    suspend fun setNotificationsSeeded(userId: Int, seeded: Boolean) {
+        if (userId <= 0) return
+        context.dataStore.edit { it[booleanPreferencesKey("notif_seeded_$userId")] = seeded }
+    }
+
+    suspend fun getNotifiedEventKeys(userId: Int): Set<String> {
+        if (userId <= 0) return emptySet()
+        val raw = context.dataStore.data.first()[stringPreferencesKey("notified_keys_$userId")].orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    suspend fun saveNotifiedEventKeys(userId: Int, keys: Set<String>) {
+        if (userId <= 0) return
+        val capped = if (keys.size > 300) keys.toList().takeLast(300) else keys.toList()
+        val arr = org.json.JSONArray().apply { capped.forEach { put(it) } }
+        context.dataStore.edit { it[stringPreferencesKey("notified_keys_$userId")] = arr.toString() }
+    }
+
     suspend fun clearSession() {
         context.dataStore.edit { prefs ->
             prefs.remove(KEY_TOKEN)
