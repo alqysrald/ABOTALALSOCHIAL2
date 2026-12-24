@@ -1151,8 +1151,10 @@ internal fun AdminLiveEnginesTab(
     val ext = LocalInfluxColors.current
     val scope = rememberCoroutineScope()
 
-    var activeEngine by remember(brandConfigInitial) { mutableStateOf(brandConfigInitial.activeCallEngine) }
-    var agoraAppId by remember(appControl) { mutableStateOf(appControl?.agoraAppId ?: "") }
+    var activeEngine by remember(brandConfigInitial) {
+        mutableStateOf(if (brandConfigInitial.activeCallEngine == "agora") "agora" else "livekit")
+    }
+    var livekitEnabled by remember(brandConfigInitial) { mutableStateOf(brandConfigInitial.livekitEnabled) }
     var livekitUrl by remember(brandConfigInitial) {
         mutableStateOf(brandConfigInitial.livekitUrl.ifBlank { "wss://abotalal-jiwvr8he.livekit.cloud" })
     }
@@ -1160,10 +1162,23 @@ internal fun AdminLiveEnginesTab(
     var livekitApiSecret by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
 
+    var agoraEnabled by remember(brandConfigInitial) { mutableStateOf(brandConfigInitial.agoraEnabled) }
+    var agoraAppId by remember(appControl) { mutableStateOf(appControl?.agoraAppId ?: "") }
+
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<LiveKitTestResult?>(null) }
-    var isSaving by remember { mutableStateOf(false) }
+    var isSavingActive by remember { mutableStateOf(false) }
+    var isSavingLivekit by remember { mutableStateOf(false) }
+    var isSavingAgora by remember { mutableStateOf(false) }
     var isSavingSecret by remember { mutableStateOf(false) }
+
+    val resolvedEngine = when {
+        activeEngine == "livekit" && livekitEnabled -> "LiveKit Cloud"
+        activeEngine == "agora" && agoraEnabled -> "Agora RTC"
+        livekitEnabled -> "LiveKit Cloud (احتياطي)"
+        agoraEnabled -> "Agora RTC (احتياطي)"
+        else -> "معطّل (لا يوجد محرك نشط)"
+    }
 
     Column(
         modifier = Modifier
@@ -1172,28 +1187,89 @@ internal fun AdminLiveEnginesTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1) Active Server Selector (completely independent — never requires the other provider)
         BrandGlassCard(modifier = Modifier.fillMaxWidth(), highlightAccent = true) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("المحرك النشط للمكالمات والبث المباشر", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("السيرفر المعتمد للمكالمات والبث المباشر", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    "المحرك الفعلي المستخدم الآن: $resolvedEngine\nكل خدمة منفصلة تماماً ولا تطلب بيانات الخدمة الأخرى.",
+                    color = ext.textSecondary,
+                    fontSize = 12.sp
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("livekit" to "LiveKit Cloud", "agora" to "Agora RTC", "auto" to "تلقائي").forEach { (key, lbl) ->
-                        FilterChip(
-                            selected = activeEngine == key,
-                            onClick = { activeEngine = key },
-                            label = { Text(lbl, fontSize = 12.sp) }
-                        )
-                    }
+                    FilterChip(
+                        selected = activeEngine == "livekit",
+                        onClick = { activeEngine = "livekit" },
+                        label = { Text("LiveKit Cloud ${if (livekitEnabled) "✓" else "(معطّل)"}", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("admin_select_livekit")
+                    )
+                    FilterChip(
+                        selected = activeEngine == "agora",
+                        onClick = { activeEngine = "agora" },
+                        label = { Text("Agora RTC ${if (agoraEnabled) "✓" else "(معطّل)"}", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("admin_select_agora")
+                    )
+                }
+                Button(
+                    enabled = !isSavingActive,
+                    onClick = {
+                        scope.launch {
+                            if (activeEngine == "livekit" && !livekitEnabled) {
+                                snackbar.showSnackbar("يرجى تفعيل LiveKit أولاً من بطاقته أدناه ثم اعتماده.")
+                                return@launch
+                            }
+                            if (activeEngine == "agora" && !agoraEnabled) {
+                                snackbar.showSnackbar("يرجى تفعيل Agora أولاً من بطاقته أدناه ثم اعتماده.")
+                                return@launch
+                            }
+                            isSavingActive = true
+                            val baseBrand = brandConfigInitial.copy(
+                                livekitEnabled = livekitEnabled,
+                                livekitUrl = livekitUrl.trim(),
+                                livekitApiKey = livekitApiKey.trim(),
+                                agoraEnabled = agoraEnabled
+                            )
+                            when (val r = viewModel.repo.adminSaveActiveRtcEngine(activeEngine, features, baseBrand)) {
+                                is RepoResult.Success -> {
+                                    viewModel.applyBrandConfig(r.data)
+                                    viewModel.refreshAppSettings()
+                                    snackbar.showSnackbar("تم اعتماد ${if (activeEngine == "livekit") "LiveKit Cloud" else "Agora RTC"} مباشرة!")
+                                }
+                                is RepoResult.Error -> snackbar.showSnackbar(r.message)
+                            }
+                            isSavingActive = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_activate_engine_button")
+                ) {
+                    if (isSavingActive) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Text("اعتماد السيرفر المختار الآن", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
+        // 2) LiveKit Cloud (Independent Card)
         BrandGlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Filled.Cloud, contentDescription = null, tint = ext.primary)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("إعدادات LiveKit Cloud", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("LiveKit Cloud (مستقل)", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    if (activeEngine == "livekit" && livekitEnabled) {
+                        Surface(color = AppColors.Success.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
+                            Text("معتمد", color = AppColors.Success, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                        }
+                    }
                 }
+                SwitchRow(
+                    label = if (livekitEnabled) "LiveKit مفعّل" else "LiveKit معطّل",
+                    checked = livekitEnabled,
+                    onCheckedChange = { livekitEnabled = it }
+                )
                 OutlinedTextField(
                     value = livekitUrl,
                     onValueChange = { livekitUrl = it },
@@ -1224,7 +1300,7 @@ internal fun AdminLiveEnginesTab(
                     } else {
                         Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("اختبار الاتصال الحقيقي بخادم LiveKit")
+                        Text("اختبار الاتصال بخادم LiveKit")
                     }
                 }
                 testResult?.let { res ->
@@ -1242,16 +1318,14 @@ internal fun AdminLiveEnginesTab(
                         )
                     }
                 }
-            }
-        }
 
-        BrandGlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("المفتاح السري لـ LiveKit (محمي RLS)", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                // LiveKit Secret (admin-only RLS table)
+                HorizontalDivider(color = ext.divider)
+                Text("المفتاح السري لـ LiveKit (محمي RLS)", color = ext.textMain, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Text(
-                    "لا يُخزَّن المفتاح السري داخل التطبيق أبداً؛ يُحفظ مباشرة في جدول app_admin_secrets المحمي للمسؤول فقط أو عبر Supabase Edge Function (livekit-token).",
+                    "يُحفظ في جدول app_admin_secrets للمسؤول فقط؛ ولتشغيل التوكن في المكالمات انشر دالة livekit-token من تبويب Supabase.",
                     color = ext.textSecondary,
-                    fontSize = 12.sp
+                    fontSize = 11.sp
                 )
                 OutlinedTextField(
                     value = livekitApiSecret,
@@ -1289,12 +1363,67 @@ internal fun AdminLiveEnginesTab(
                     if (isSavingSecret) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text("حفظ المفتاح السري بأمان")
                 }
+
+                Button(
+                    enabled = !isSavingLivekit,
+                    onClick = {
+                        scope.launch {
+                            isSavingLivekit = true
+                            val baseBrand = brandConfigInitial.copy(agoraEnabled = agoraEnabled)
+                            when (
+                                val r = viewModel.repo.adminSaveLiveKitSettings(
+                                    livekitEnabled = livekitEnabled,
+                                    livekitUrl = livekitUrl,
+                                    livekitApiKey = livekitApiKey,
+                                    setAsActive = livekitEnabled,
+                                    featureFlags = features,
+                                    brandConfig = baseBrand
+                                )
+                            ) {
+                                is RepoResult.Success -> {
+                                    if (livekitEnabled) activeEngine = "livekit"
+                                    viewModel.applyBrandConfig(r.data)
+                                    viewModel.refreshAppSettings()
+                                    snackbar.showSnackbar(
+                                        if (livekitEnabled) "تم حفظ إعدادات LiveKit واعتماده مباشرة!"
+                                        else "تم تعطيل LiveKit وحفظ الإعدادات."
+                                    )
+                                }
+                                is RepoResult.Error -> snackbar.showSnackbar(r.message)
+                            }
+                            isSavingLivekit = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.primary),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_save_livekit_button")
+                ) {
+                    if (isSavingLivekit) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Text(if (livekitEnabled) "حفظ واعتماد LiveKit" else "حفظ حالة LiveKit (معطّل)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
+        // 3) Agora RTC (Independent Card)
         BrandGlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("إعدادات Agora RTC", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.VideoCall, contentDescription = null, tint = ext.brandBlue)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Agora RTC (مستقل)", color = ext.textMain, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    if (activeEngine == "agora" && agoraEnabled) {
+                        Surface(color = AppColors.Success.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
+                            Text("معتمد", color = AppColors.Success, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                        }
+                    }
+                }
+                SwitchRow(
+                    label = if (agoraEnabled) "Agora مفعّل" else "Agora معطّل",
+                    checked = agoraEnabled,
+                    onCheckedChange = { agoraEnabled = it }
+                )
                 OutlinedTextField(
                     value = agoraAppId,
                     onValueChange = { agoraAppId = it },
@@ -1306,7 +1435,7 @@ internal fun AdminLiveEnginesTab(
                 val trimmedAgora = agoraAppId.trim()
                 when {
                     trimmedAgora.isBlank() -> Text(
-                        "ملاحظة: البث المباشر والمكالمات في التطبيق تعمل عبر Agora RTC. أدخل Agora App ID المكوّن من 32 حرفاً hex من لوحة Agora Console.",
+                        "أدخل Agora App ID المكوّن من 32 حرفاً hex من لوحة Agora Console فقط (عند استخدام Agora).",
                         color = ext.textSecondary,
                         fontSize = 11.sp
                     )
@@ -1323,45 +1452,52 @@ internal fun AdminLiveEnginesTab(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                Button(
+                    enabled = !isSavingAgora,
+                    onClick = {
+                        scope.launch {
+                            if (agoraEnabled && !com.influx.app.utils.AgoraRtcController.isValidAppId(agoraAppId)) {
+                                snackbar.showSnackbar("يرجى إدخال Agora App ID صحيح (32 حرفاً hex) قبل تفعيل واعتماد Agora.")
+                                return@launch
+                            }
+                            isSavingAgora = true
+                            val baseBrand = brandConfigInitial.copy(
+                                livekitEnabled = livekitEnabled,
+                                livekitUrl = livekitUrl.trim(),
+                                livekitApiKey = livekitApiKey.trim()
+                            )
+                            when (
+                                val r = viewModel.repo.adminSaveAgoraSettings(
+                                    agoraEnabled = agoraEnabled,
+                                    agoraAppId = agoraAppId,
+                                    setAsActive = agoraEnabled,
+                                    featureFlags = features,
+                                    brandConfig = baseBrand
+                                )
+                            ) {
+                                is RepoResult.Success -> {
+                                    if (agoraEnabled) activeEngine = "agora"
+                                    viewModel.applyBrandConfig(r.data)
+                                    viewModel.refreshAppSettings()
+                                    snackbar.showSnackbar(
+                                        if (agoraEnabled) "تم حفظ إعدادات Agora واعتماده مباشرة!"
+                                        else "تم تعطيل Agora وحفظ الإعدادات."
+                                    )
+                                }
+                                is RepoResult.Error -> snackbar.showSnackbar(r.message)
+                            }
+                            isSavingAgora = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.brandBlue),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_save_agora_button")
+                ) {
+                    if (isSavingAgora) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Text(if (agoraEnabled) "حفظ واعتماد Agora" else "حفظ حالة Agora (معطّل)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
             }
         }
-
-        GradientPrimaryButton(
-            text = "حفظ إعدادات البث والمكالمات",
-            isLoading = isSaving,
-            onClick = {
-                scope.launch {
-                    isSaving = true
-                    val updatedBrand = brandConfigInitial.copy(
-                        activeCallEngine = activeEngine,
-                        livekitUrl = livekitUrl.trim(),
-                        livekitApiKey = livekitApiKey.trim()
-                    )
-                    when (
-                        val r = viewModel.repo.adminSaveAppNameAndBrand(
-                            appName = updatedBrand.appName,
-                            maintenanceMode = appControl?.maintenanceMode ?: false,
-                            maintenanceMessage = appControl?.maintenanceMessage ?: "",
-                            agoraAppId = agoraAppId.trim(),
-                            tickerEnabled = tickerEnabledInitial,
-                            tickerText = tickerTextInitial,
-                            currencySymbol = currencyInitial,
-                            featureFlags = features,
-                            brandConfig = updatedBrand
-                        )
-                    ) {
-                        is RepoResult.Success -> {
-                            viewModel.applyBrandConfig(updatedBrand)
-                            viewModel.refreshAppSettings()
-                            snackbar.showSnackbar("تم حفظ إعدادات Agora و LiveKit بنجاح!")
-                        }
-                        is RepoResult.Error -> snackbar.showSnackbar(r.message)
-                    }
-                    isSaving = false
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 

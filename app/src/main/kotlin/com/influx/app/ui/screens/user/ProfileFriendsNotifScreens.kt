@@ -677,18 +677,29 @@ fun NotificationsScreen(
     var items by remember { mutableStateOf<List<NotificationModel>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
-    fun load(f: String) {
+    fun load(f: String, clearBadgeAfterLoad: Boolean = false) {
         scope.launch {
             isLoading = true
             when (val res = viewModel.repo.getNotifications(1, f)) {
-                is RepoResult.Success -> items = res.data.first.distinctBy { it.id }
+                is RepoResult.Success -> {
+                    val loaded = res.data.first.distinctBy { it.id }
+                    items = loaded
+                    if (clearBadgeAfterLoad) {
+                        viewModel.markAllNotificationsReadAndClear()
+                    }
+                }
                 is RepoResult.Error -> Unit
             }
             isLoading = false
         }
     }
 
-    LaunchedEffect(filter) { load(filter) }
+    var hasOpenedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(filter) {
+        val shouldClear = !hasOpenedOnce && filter == "all"
+        hasOpenedOnce = true
+        load(filter, clearBadgeAfterLoad = shouldClear)
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(

@@ -20,6 +20,7 @@ dependencyResolutionManagement {
     google()
     mavenCentral()
     maven { url = uri("https://download.agora.io/maven/") }
+    maven { url = uri("https://jitpack.io") }
   }
 }
 

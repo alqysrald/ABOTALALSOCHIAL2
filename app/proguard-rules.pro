@@ -6,6 +6,15 @@
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
 
+# LiveKit Android & WebRTC SDK (required for real-time audio/video/live)
+-keep class io.livekit.** { *; }
+-keep class livekit.** { *; }
+-keep class org.webrtc.** { *; }
+-dontwarn io.livekit.**
+-dontwarn livekit.**
+-dontwarn org.webrtc.**
+-dontwarn com.google.protobuf.**
+
 # OkHttp & Okio
 -dontwarn okhttp3.**
 -dontwarn okio.**

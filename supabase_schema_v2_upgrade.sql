@@ -185,6 +185,9 @@ BEGIN
   END IF;
 END $$;
 
+-- 9) Clean up any legacy self-notifications so unread badges stay 100% real
+DELETE FROM public.notifications WHERE actor_id = user_id;
+
 -- Note: After running this migration, enter your LiveKit API Secret in either:
 --   (a) Supabase Edge Function Secrets: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET
 --   (b) Or via ABOTALAL Admin Panel -> Agora & LiveKit -> Secret field (admin RLS protected)

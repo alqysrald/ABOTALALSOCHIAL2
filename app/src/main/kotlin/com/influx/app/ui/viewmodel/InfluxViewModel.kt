@@ -113,6 +113,9 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
     private val _unreadMsgCount = MutableStateFlow(0)
     val unreadMsgCount: StateFlow<Int> = _unreadMsgCount.asStateFlow()
 
+    @Volatile
+    private var notifClearedAtMs: Long = 0L
+
     private val _authLoading = MutableStateFlow(false)
     val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
 
@@ -552,7 +555,9 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     val (nCount, mCount) = repo.getNotificationCounts()
-                    _unreadNotifCount.value = nCount
+                    if (System.currentTimeMillis() - notifClearedAtMs > 3000L) {
+                        _unreadNotifCount.value = nCount
+                    }
                     _unreadMsgCount.value = mCount
 
                     // Poll unread notifications & active live streams for deduplicated system notifications
@@ -846,10 +851,32 @@ class InfluxViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setNotificationsUnreadZero() {
+        notifClearedAtMs = System.currentTimeMillis()
         _unreadNotifCount.value = 0
     }
 
     fun decrementNotifCount() {
+        notifClearedAtMs = System.currentTimeMillis()
         _unreadNotifCount.update { (it - 1).coerceAtLeast(0) }
+    }
+
+    fun markAllNotificationsReadAndClear() {
+        notifClearedAtMs = System.currentTimeMillis()
+        _unreadNotifCount.value = 0
+        viewModelScope.launch {
+            runCatching { repo.markAllNotificationsRead() }
+        }
+    }
+
+    fun refreshUnreadCounts() {
+        viewModelScope.launch {
+            runCatching {
+                val (nCount, mCount) = repo.getNotificationCounts()
+                if (System.currentTimeMillis() - notifClearedAtMs > 3000L) {
+                    _unreadNotifCount.value = nCount
+                }
+                _unreadMsgCount.value = mCount
+            }
+        }
     }
 }

@@ -40,6 +40,8 @@ import com.influx.app.ui.theme.AppColors
 import com.influx.app.ui.theme.LocalInfluxColors
 import com.influx.app.ui.viewmodel.InfluxViewModel
 import com.influx.app.utils.AgoraRtcController
+import com.influx.app.utils.LiveKitRtcController
+import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -56,8 +58,11 @@ fun LiveRoomScreen(
     val currentUser by viewModel.currentUser.collectAsState()
     val appControl by viewModel.appControl.collectAsState()
     val currency by viewModel.currencySymbol.collectAsState()
+    val activeEngine = appControl?.resolvedActiveEngine() ?: "livekit"
     val agoraAppId = appControl?.agoraAppId.orEmpty()
     val isAgoraValid = remember(agoraAppId) { AgoraRtcController.isValidAppId(agoraAppId) }
+    val livekitUrl = appControl?.livekitUrl.orEmpty()
+    val isLivekitValid = remember(livekitUrl) { LiveKitRtcController.isValidUrl(livekitUrl) }
 
     var stream by remember { mutableStateOf<LiveStreamModel?>(null) }
     var comments by remember { mutableStateOf<List<LiveCommentModel>>(emptyList()) }
@@ -66,12 +71,14 @@ fun LiveRoomScreen(
     var giftBanner by remember { mutableStateOf<String?>(null) }
 
     var remoteUid by remember { mutableIntStateOf(0) }
+    var remoteParticipantKey by remember { mutableStateOf("") }
     var remoteVideoActive by remember { mutableStateOf(false) }
     var localVideoReady by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var isSpeaker by remember { mutableStateOf(true) }
     var rtcError by remember { mutableStateOf<String?>(null) }
     var rtcController by remember { mutableStateOf<AgoraRtcController?>(null) }
+    var livekitController by remember { mutableStateOf<LiveKitRtcController?>(null) }
     var controllerKey by remember { mutableStateOf("") }
 
     val isHost = stream != null && currentUser != null && stream?.userId == currentUser?.id
@@ -109,66 +116,115 @@ fun LiveRoomScreen(
         }
     }
 
-    // Create/recreate AgoraRtcController once stream + currentUser are known and role is exact
-    LaunchedEffect(stream?.channelName, currentUser?.id, agoraAppId, hasPermissions, isHost) {
+    // Initialize strictly the selected active RTC engine (LiveKit OR Agora — never mix them)
+    LaunchedEffect(stream?.channelName, currentUser?.id, activeEngine, agoraAppId, livekitUrl, hasPermissions, isHost) {
         val st = stream ?: return@LaunchedEffect
         val me = currentUser ?: return@LaunchedEffect
         if (isHost && !hasPermissions) return@LaunchedEffect
 
-        if (!isAgoraValid) {
-            rtcController?.destroy()
-            rtcController = null
-            controllerKey = ""
-            rtcError = if (agoraAppId.isBlank()) {
-                "لبدء البث المرئي المباشر، يرجى إضافة Agora App ID من لوحة تحكم المسؤول ← Agora و LiveKit."
-            } else {
-                "قيمة Agora App ID المحفوظة غير صالحة (طولها ${agoraAppId.trim().length} حرفاً بدلاً من 32 حرفاً hex). " +
-                    "يرجى إدخال Agora App ID الصحيح من لوحة Agora Console بدلاً من مفتاح LiveKit."
-            }
-            return@LaunchedEffect
-        }
-
-        val desiredKey = "${st.channelName}|$isHost|$agoraAppId"
-        if (rtcController != null && controllerKey == desiredKey) return@LaunchedEffect
+        val desiredKey = "$activeEngine|${st.channelName}|$isHost|$agoraAppId|$livekitUrl"
+        if ((rtcController != null || livekitController != null) && controllerKey == desiredKey) return@LaunchedEffect
 
         rtcController?.destroy()
+        rtcController = null
+        livekitController?.destroy()
+        livekitController = null
+        controllerKey = ""
         rtcError = null
         remoteUid = 0
+        remoteParticipantKey = ""
         remoteVideoActive = false
         localVideoReady = false
 
-        val ctrl = AgoraRtcController(
-            context = context,
-            appId = agoraAppId,
-            isLiveBroadcast = true,
-            isBroadcaster = isHost,
-            isVideoEnabled = true,
-            initialSpeakerEnabled = true,
-            onRemoteUserJoined = { uid -> remoteUid = uid },
-            onRemoteUserOffline = { uid ->
-                if (remoteUid == uid) {
-                    remoteUid = 0
-                    remoteVideoActive = false
+        when (activeEngine) {
+            "none" -> {
+                rtcError = "جميع محركات البث والمكالمات معطلة حالياً. فعّل LiveKit أو Agora من لوحة المسؤول."
+            }
+            "livekit" -> {
+                if (!isLivekitValid) {
+                    rtcError = "رابط LiveKit WebSocket URL غير صالح. يرجى تحديثه في لوحة المسؤول ← Agora و LiveKit."
+                    return@LaunchedEffect
                 }
-            },
-            onRemoteVideoActive = { uid, active ->
-                if (uid == remoteUid || remoteUid == 0) {
-                    if (active) remoteUid = uid
-                    remoteVideoActive = active
+                val tokenRes = viewModel.repo.fetchLiveKitToken(
+                    roomName = st.channelName,
+                    identity = "u_${me.id}",
+                    participantName = me.name.ifBlank { "مستخدم" },
+                    isPublisher = isHost
+                )
+                when (tokenRes) {
+                    is RepoResult.Error -> {
+                        rtcError = tokenRes.message
+                    }
+                    is RepoResult.Success -> {
+                        val (token, overrideUrl) = tokenRes.data
+                        val lk = LiveKitRtcController(
+                            context = context,
+                            serverUrl = overrideUrl?.takeIf { it.isNotBlank() } ?: livekitUrl,
+                            isBroadcaster = isHost,
+                            isVideoEnabled = true,
+                            initialSpeakerEnabled = isSpeaker,
+                            onRemoteJoined = { id -> remoteParticipantKey = id },
+                            onRemoteLeft = { id ->
+                                if (remoteParticipantKey == id) {
+                                    remoteParticipantKey = ""
+                                    remoteVideoActive = false
+                                }
+                            },
+                            onRemoteVideoActive = { active -> remoteVideoActive = active },
+                            onLocalVideoReady = { ready -> localVideoReady = ready },
+                            onErrorMessage = { msg -> rtcError = msg }
+                        )
+                        livekitController = lk
+                        controllerKey = desiredKey
+                        lk.connect(token = token, overrideUrl = overrideUrl)
+                    }
                 }
-            },
-            onLocalVideoReady = { ready -> localVideoReady = ready },
-            onErrorMessage = { msg -> rtcError = msg }
-        )
-        rtcController = ctrl
-        controllerKey = desiredKey
-        ctrl.joinChannel(st.channelName, me.id.coerceAtLeast(1))
+            }
+            else -> { // "agora"
+                if (!isAgoraValid) {
+                    rtcError = if (agoraAppId.isBlank()) {
+                        "محرك Agora مفعّل، يرجى إضافة Agora App ID (32 حرفاً hex) من لوحة تحكم المسؤول."
+                    } else {
+                        "قيمة Agora App ID غير صالحة (طولها ${agoraAppId.trim().length} حرفاً بدلاً من 32 حرفاً hex)."
+                    }
+                    return@LaunchedEffect
+                }
+                val ctrl = AgoraRtcController(
+                    context = context,
+                    appId = agoraAppId,
+                    isLiveBroadcast = true,
+                    isBroadcaster = isHost,
+                    isVideoEnabled = true,
+                    initialSpeakerEnabled = isSpeaker,
+                    onRemoteUserJoined = { uid -> remoteUid = uid },
+                    onRemoteUserOffline = { uid ->
+                        if (remoteUid == uid) {
+                            remoteUid = 0
+                            remoteVideoActive = false
+                        }
+                    },
+                    onRemoteVideoActive = { uid, active ->
+                        if (uid == remoteUid || remoteUid == 0) {
+                            if (active) remoteUid = uid
+                            remoteVideoActive = active
+                        }
+                    },
+                    onLocalVideoReady = { ready -> localVideoReady = ready },
+                    onErrorMessage = { msg -> rtcError = msg }
+                )
+                rtcController = ctrl
+                controllerKey = desiredKey
+                ctrl.joinChannel(st.channelName, me.id.coerceAtLeast(1))
+            }
+        }
     }
 
     fun leaveAndClose() {
         val wasHost = isHost
         rtcController?.destroy()
         rtcController = null
+        livekitController?.destroy()
+        livekitController = null
         controllerKey = ""
         if (wasHost) {
             scope.launch { viewModel.modulesRepo.endLiveStream(streamUuid) }
@@ -180,6 +236,8 @@ fun LiveRoomScreen(
         onDispose {
             rtcController?.destroy()
             rtcController = null
+            livekitController?.destroy()
+            livekitController = null
             controllerKey = ""
         }
     }
@@ -192,27 +250,42 @@ fun LiveRoomScreen(
             .background(Color.Black)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        // Video Layer using TextureView to prevent Compose/SurfaceView black-screen Z-order issues
         val ctrl = rtcController
-        if (ctrl != null && isAgoraValid) {
+        val lk = livekitController
+        val hasEngine = ctrl != null || lk != null
+
+        // Video Layer using TextureView / TextureViewRenderer to avoid Compose Z-order black-screen issues
+        if (activeEngine == "livekit" && lk != null) {
             if (isHost) {
                 key(controllerKey) {
                     AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).also { tv -> ctrl.attachLocalVideo(tv) }
-                        },
-                        update = { tv ->
-                            if (!localVideoReady) ctrl.attachLocalVideo(tv)
-                        },
+                        factory = { ctx -> TextureViewRenderer(ctx).also { tv -> lk.attachLocalVideo(tv) } },
+                        update = { tv -> if (!localVideoReady) lk.attachLocalVideo(tv) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else if (remoteVideoActive || remoteParticipantKey.isNotBlank()) {
+                key("$controllerKey|$remoteParticipantKey") {
+                    AndroidView(
+                        factory = { ctx -> TextureViewRenderer(ctx).also { tv -> lk.attachRemoteVideo(tv) } },
+                        update = { tv -> lk.attachRemoteVideo(tv) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        } else if (ctrl != null && isAgoraValid) {
+            if (isHost) {
+                key(controllerKey) {
+                    AndroidView(
+                        factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachLocalVideo(tv) } },
+                        update = { tv -> if (!localVideoReady) ctrl.attachLocalVideo(tv) },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             } else if (remoteUid != 0) {
                 key("$controllerKey|$remoteUid") {
                     AndroidView(
-                        factory = { ctx ->
-                            TextureView(ctx).also { tv -> ctrl.attachRemoteVideo(tv, remoteUid) }
-                        },
+                        factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachRemoteVideo(tv, remoteUid) } },
                         update = { tv -> ctrl.attachRemoteVideo(tv, remoteUid) },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -221,7 +294,12 @@ fun LiveRoomScreen(
         }
 
         // Fallback/Waiting Backdrop
-        val showBackdrop = ctrl == null || (!isHost && (remoteUid == 0 || !remoteVideoActive))
+        val engineConfigOk = when (activeEngine) {
+            "livekit" -> isLivekitValid && rtcError == null
+            "agora" -> isAgoraValid && rtcError == null
+            else -> false
+        }
+        val showBackdrop = !hasEngine || (!isHost && !remoteVideoActive)
         if (showBackdrop) {
             Box(
                 modifier = Modifier
@@ -250,20 +328,7 @@ fun LiveRoomScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    if (!isAgoraValid) {
-                        Surface(
-                            color = AppColors.Warning.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text(
-                                text = rtcError ?: "يرجى إضافة Agora App ID صحيح (32 حرفاً hex) من لوحة المسؤول.",
-                                color = Color(0xFFFDE68A),
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    } else if (isHost && !hasPermissions) {
+                    if (isHost && !hasPermissions) {
                         Button(
                             onClick = {
                                 permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
@@ -272,9 +337,22 @@ fun LiveRoomScreen(
                         ) {
                             Text("السماح بالكاميرا والميكروفون", color = Color.White)
                         }
+                    } else if (!engineConfigOk || rtcError != null) {
+                        Surface(
+                            color = AppColors.Warning.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = rtcError ?: "جاري التحقق من إعدادات ${if (activeEngine == "livekit") "LiveKit" else "Agora"}...",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     } else {
                         Text(
-                            text = rtcError ?: "جاري الاتصال بغرفة البث المباشر...",
+                            text = "جاري الاتصال بغرفة البث (${if (activeEngine == "livekit") "LiveKit" else "Agora"})...",
                             color = Color.White.copy(alpha = 0.82f),
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
@@ -332,8 +410,11 @@ fun LiveRoomScreen(
             if (isHost) {
                 IconButton(
                     onClick = {
-                        if (ctrl != null) ctrl.switchCamera()
-                        else rtcError = "تعذر تبديل الكاميرا قبل تهيئة البث (تحقق من Agora App ID)."
+                        when {
+                            lk != null -> lk.switchCamera()
+                            ctrl != null -> ctrl.switchCamera()
+                            else -> rtcError = "تعذر تبديل الكاميرا قبل تهيئة البث."
+                        }
                     },
                     modifier = Modifier
                         .clip(CircleShape)
@@ -346,6 +427,7 @@ fun LiveRoomScreen(
                 IconButton(
                     onClick = {
                         isMuted = !isMuted
+                        lk?.setMuted(isMuted)
                         ctrl?.setMuted(isMuted)
                     },
                     modifier = Modifier
@@ -364,6 +446,7 @@ fun LiveRoomScreen(
                 IconButton(
                     onClick = {
                         isSpeaker = !isSpeaker
+                        lk?.setSpeakerEnabled(isSpeaker)
                         ctrl?.setSpeakerEnabled(isSpeaker)
                     },
                     modifier = Modifier

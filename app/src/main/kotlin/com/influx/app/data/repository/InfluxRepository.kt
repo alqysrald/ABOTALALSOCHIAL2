@@ -1558,8 +1558,45 @@ class InfluxRepository(
     suspend fun getNotificationCounts(): Pair<Int, Int> {
         val myId = ensureProfileId()
         if (myId <= 0) return 0 to 0
-        val notifCount = supabase.count("notifications", listOf("user_id" to "eq.$myId", "is_unread" to "eq.true"))
-        val msgCount = supabase.count("messages", listOf("sender_id" to "neq.$myId", "is_read" to "eq.false"))
+        // Count only notifications from OTHER users (matches getNotifications() list exactly)
+        val notifCount = supabase.count(
+            "notifications",
+            listOf(
+                "user_id" to "eq.$myId",
+                "is_unread" to "eq.true",
+                "or" to "(actor_id.is.null,actor_id.neq.$myId)"
+            )
+        )
+        // Count only unread messages inside THIS user's own direct conversations (excluding self-chats)
+        val convRes = supabase.select(
+            "conversations",
+            listOf(
+                "or" to "(user_one_id.eq.$myId,user_two_id.eq.$myId)",
+                "select" to "id,user_one_id,user_two_id"
+            )
+        )
+        val myConvIds = mutableListOf<Int>()
+        convRes.jsonArray?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                val oneId = c.optIntSafe("user_one_id")
+                val twoId = c.optIntSafe("user_two_id")
+                val id = c.optIntSafe("id")
+                if (id > 0 && oneId != twoId) myConvIds.add(id)
+            }
+        }
+        val msgCount = if (myConvIds.isEmpty()) {
+            0
+        } else {
+            supabase.count(
+                "messages",
+                listOf(
+                    "conversation_id" to "in.(${myConvIds.joinToString(",")})",
+                    "sender_id" to "neq.$myId",
+                    "is_read" to "eq.false"
+                )
+            )
+        }
         return notifCount to msgCount
     }
 
@@ -1874,6 +1911,126 @@ class InfluxRepository(
         }
         val res = supabase.update("app_settings", listOf("id" to "eq.1"), body)
         return if (res.isSuccess) RepoResult.Success(true) else RepoResult.Error(res.errorMessage ?: "فشل حفظ الهوية والإعدادات")
+    }
+
+    suspend fun adminSaveActiveRtcEngine(
+        activeEngine: String,
+        featureFlags: FeatureFlags,
+        brandConfig: BrandConfig
+    ): RepoResult<BrandConfig> {
+        val normalized = if (activeEngine.lowercase() == "agora") "agora" else "livekit"
+        val updatedBrand = brandConfig.copy(activeCallEngine = normalized)
+        val body = JSONObject()
+            .put("feature_flags", featureFlags.toJson(preserveBrand = updatedBrand.toJson()))
+            .put("updated_at", Instant.now().toString())
+        val res = supabase.update("app_settings", listOf("id" to "eq.1"), body)
+        return if (res.isSuccess) RepoResult.Success(updatedBrand)
+        else RepoResult.Error(res.errorMessage ?: "فشل اعتماد محرك الاتصال")
+    }
+
+    suspend fun adminSaveLiveKitSettings(
+        livekitEnabled: Boolean,
+        livekitUrl: String,
+        livekitApiKey: String,
+        setAsActive: Boolean,
+        featureFlags: FeatureFlags,
+        brandConfig: BrandConfig
+    ): RepoResult<BrandConfig> {
+        val updatedBrand = brandConfig.copy(
+            livekitEnabled = livekitEnabled,
+            livekitUrl = livekitUrl.trim(),
+            livekitApiKey = livekitApiKey.trim(),
+            activeCallEngine = if (setAsActive && livekitEnabled) "livekit" else brandConfig.activeCallEngine
+        )
+        val body = JSONObject()
+            .put("feature_flags", featureFlags.toJson(preserveBrand = updatedBrand.toJson()))
+            .put("updated_at", Instant.now().toString())
+        val res = supabase.update("app_settings", listOf("id" to "eq.1"), body)
+        return if (res.isSuccess) RepoResult.Success(updatedBrand)
+        else RepoResult.Error(res.errorMessage ?: "فشل حفظ إعدادات LiveKit")
+    }
+
+    suspend fun adminSaveAgoraSettings(
+        agoraEnabled: Boolean,
+        agoraAppId: String,
+        setAsActive: Boolean,
+        featureFlags: FeatureFlags,
+        brandConfig: BrandConfig
+    ): RepoResult<BrandConfig> {
+        val updatedBrand = brandConfig.copy(
+            agoraEnabled = agoraEnabled,
+            activeCallEngine = if (setAsActive && agoraEnabled) "agora" else brandConfig.activeCallEngine
+        )
+        val body = JSONObject()
+            .put("agora_app_id", agoraAppId.trim())
+            .put("feature_flags", featureFlags.toJson(preserveBrand = updatedBrand.toJson()))
+            .put("updated_at", Instant.now().toString())
+        val res = supabase.update("app_settings", listOf("id" to "eq.1"), body)
+        return if (res.isSuccess) RepoResult.Success(updatedBrand)
+        else RepoResult.Error(res.errorMessage ?: "فشل حفظ إعدادات Agora")
+    }
+
+    suspend fun fetchLiveKitToken(
+        roomName: String,
+        identity: String,
+        participantName: String,
+        isPublisher: Boolean
+    ): RepoResult<Pair<String, String?>> {
+        val payload = JSONObject()
+            .put("roomName", roomName)
+            .put("identity", identity)
+            .put("participantName", participantName)
+            .put("isPublisher", isPublisher)
+        val res = supabase.invokeEdgeFunction("livekit-token", payload)
+        if (!res.isSuccess) {
+            return when (res.statusCode) {
+                404 -> RepoResult.Error(
+                    "خادم LiveKit مفعّل، لكن دالة livekit-token غير منشورة بعد على Supabase. " +
+                        "افتح لوحة المسؤول ← Supabase لنسخ التعليمات أو فعّل Agora RTC."
+                )
+                401 -> RepoResult.Error("يرجى تسجيل الدخول مجدداً للحصول على توكن LiveKit.")
+                500 -> RepoResult.Error(
+                    "دالة livekit-token بحاجة إلى ضبط الأسرار (LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET) في Supabase Edge Function Secrets."
+                )
+                else -> RepoResult.Error(res.errorMessage ?: "تعذر جلب توكن LiveKit (${res.statusCode})")
+            }
+        }
+        val token = res.jsonObject?.optStr("token")
+        val url = res.jsonObject?.optStr("url")
+        return if (!token.isNullOrBlank()) RepoResult.Success(token to url)
+        else RepoResult.Error("استجابة دالة livekit-token غير صالحة (التوكن فارغ).")
+    }
+
+    suspend fun adminCheckSupabaseSchema(): List<Triple<String, Boolean, String>> = withContext(Dispatchers.IO) {
+        val checks = mutableListOf<Triple<String, Boolean, String>>()
+        suspend fun checkTable(label: String, table: String, select: String = "id") {
+            val r = supabase.select(table, listOf("select" to select, "limit" to "1"))
+            val ok = r.statusCode in 200..299
+            val detail = when {
+                ok -> "متاح وجاهز (HTTP ${r.statusCode})"
+                r.statusCode == 404 -> "غير موجود — انسخ كود SQL أدناه ونفّذه"
+                r.statusCode == 400 -> "عمود ناقص — نفّذ تحديث SQL أدناه"
+                else -> "حالة: HTTP ${r.statusCode}"
+            }
+            checks.add(Triple(label, ok, detail))
+        }
+        checkTable("جدول app_settings", "app_settings", "id,agora_app_id,feature_flags")
+        checkTable("جدول app_admin_secrets", "app_admin_secrets", "key_name")
+        checkTable("جدول user_follows (المتابعات)", "user_follows", "id")
+        checkTable("جدول deposit_requests (الشحن)", "deposit_requests", "id")
+        checkTable("عمود notifications.stream_uuid", "notifications", "id,stream_uuid")
+        checkTable("جدول conversations", "conversations", "id")
+        checkTable("جدول calls", "calls", "id")
+        val fnCode = supabase.checkEdgeFunctionStatus("livekit-token")
+        val fnOk = fnCode in 200..299 || fnCode == 204
+        val fnDetail = when {
+            fnOk -> "منشورة وجاهزة (HTTP $fnCode)"
+            fnCode == 404 -> "غير منشورة بعد (مطلوبة لتشغيل LiveKit)"
+            fnCode == -1 -> "تعذر الاتصال بالشبكة"
+            else -> "حالة: HTTP $fnCode"
+        }
+        checks.add(Triple("دالة LiveKit (livekit-token)", fnOk, fnDetail))
+        checks
     }
 
     suspend fun adminSaveLiveKitSecret(secret: String): RepoResult<Boolean> {

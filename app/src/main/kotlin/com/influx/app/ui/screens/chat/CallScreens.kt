@@ -34,7 +34,10 @@ import com.influx.app.data.models.IncomingCallModel
 import com.influx.app.ui.components.CustomAvatar
 import com.influx.app.ui.theme.AppColors
 import com.influx.app.ui.viewmodel.InfluxViewModel
+import com.influx.app.data.repository.RepoResult
 import com.influx.app.utils.AgoraRtcController
+import com.influx.app.utils.LiveKitRtcController
+import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -53,8 +56,11 @@ fun CallScreen(
     val scope = rememberCoroutineScope()
     val currentUser by viewModel.currentUser.collectAsState()
     val appControl by viewModel.appControl.collectAsState()
+    val activeEngine = appControl?.resolvedActiveEngine() ?: "livekit"
     val agoraAppId = appControl?.agoraAppId.orEmpty()
     val isAgoraValid = remember(agoraAppId) { AgoraRtcController.isValidAppId(agoraAppId) }
+    val livekitUrl = appControl?.livekitUrl.orEmpty()
+    val isLivekitValid = remember(livekitUrl) { LiveKitRtcController.isValidUrl(livekitUrl) }
     val isVideo = callType == "video"
 
     var callStatus by remember { mutableStateOf(if (isIncoming) "accepted" else "ringing") }
@@ -63,10 +69,13 @@ fun CallScreen(
     var isSpeaker by remember { mutableStateOf(isVideo) }
     var isVideoDisabled by remember { mutableStateOf(!isVideo) }
     var remoteUid by remember { mutableIntStateOf(0) }
+    var remoteConnected by remember { mutableStateOf(false) }
     var remoteVideoActive by remember { mutableStateOf(false) }
     var localVideoReady by remember { mutableStateOf(false) }
     var rtcError by remember { mutableStateOf<String?>(null) }
     var rtcController by remember { mutableStateOf<AgoraRtcController?>(null) }
+    var livekitController by remember { mutableStateOf<LiveKitRtcController?>(null) }
+    var activeKey by remember { mutableStateOf("") }
 
     val requiredPerms = remember(isVideo) {
         if (isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
@@ -126,69 +135,134 @@ fun CallScreen(
                     delay(700)
                     rtcController?.destroy()
                     rtcController = null
+                    livekitController?.destroy()
+                    livekitController = null
                     onBack()
                     break
                 } else if (remoteStatus == "accepted") {
                     callStatus = "accepted"
                 }
             }
-            if (callStatus == "accepted" || remoteUid != 0) {
+            if (callStatus == "accepted" || remoteUid != 0 || remoteConnected) {
                 secondsElapsed += 1
             }
             delay(1000)
         }
     }
 
-    LaunchedEffect(hasPermissions, agoraAppId, channelName, currentUser?.id) {
+    LaunchedEffect(hasPermissions, activeEngine, agoraAppId, livekitUrl, channelName, currentUser?.id) {
         if (!hasPermissions) return@LaunchedEffect
         val me = currentUser ?: return@LaunchedEffect
-        if (!isAgoraValid) {
-            rtcController?.destroy()
-            rtcController = null
-            rtcError = if (agoraAppId.isBlank()) {
-                "يرجى إضافة Agora App ID من لوحة المسؤول لتشغيل المكالمات."
-            } else {
-                "قيمة Agora App ID غير صحيحة (طولها ${agoraAppId.trim().length} حرفاً بدلاً من 32 حرفاً hex). " +
-                    "يرجى تعديلها في لوحة المسؤول ← Agora و LiveKit."
-            }
-            return@LaunchedEffect
-        }
-        if (rtcController != null) return@LaunchedEffect
+        val desiredKey = "$activeEngine|$channelName|$agoraAppId|$livekitUrl"
+        if ((rtcController != null || livekitController != null) && activeKey == desiredKey) return@LaunchedEffect
+
+        rtcController?.destroy()
+        rtcController = null
+        livekitController?.destroy()
+        livekitController = null
+        activeKey = ""
         rtcError = null
-        val ctrl = AgoraRtcController(
-            context = context,
-            appId = agoraAppId,
-            isLiveBroadcast = false,
-            isBroadcaster = true,
-            isVideoEnabled = isVideo,
-            initialSpeakerEnabled = isSpeaker,
-            onRemoteUserJoined = { uid ->
-                remoteUid = uid
-                callStatus = "accepted"
-            },
-            onRemoteUserOffline = { uid ->
-                if (remoteUid == uid) {
-                    remoteUid = 0
-                    remoteVideoActive = false
+        remoteUid = 0
+        remoteConnected = false
+        remoteVideoActive = false
+        localVideoReady = false
+
+        when (activeEngine) {
+            "none" -> {
+                rtcError = "جميع محركات المكالمات معطلة حالياً. فعّل LiveKit أو Agora من لوحة المسؤول."
+            }
+            "livekit" -> {
+                if (!isLivekitValid) {
+                    rtcError = "رابط LiveKit WebSocket URL غير صالح. يرجى تحديثه في لوحة المسؤول ← Agora و LiveKit."
+                    return@LaunchedEffect
                 }
-            },
-            onRemoteVideoActive = { uid, active ->
-                if (uid == remoteUid || remoteUid == 0) {
-                    if (active) remoteUid = uid
-                    remoteVideoActive = active
+                val tokenRes = viewModel.repo.fetchLiveKitToken(
+                    roomName = channelName,
+                    identity = "u_${me.id}",
+                    participantName = me.name.ifBlank { "مستخدم" },
+                    isPublisher = true
+                )
+                when (tokenRes) {
+                    is RepoResult.Error -> rtcError = tokenRes.message
+                    is RepoResult.Success -> {
+                        val (token, overrideUrl) = tokenRes.data
+                        val lk = LiveKitRtcController(
+                            context = context,
+                            serverUrl = overrideUrl?.takeIf { it.isNotBlank() } ?: livekitUrl,
+                            isBroadcaster = true,
+                            isVideoEnabled = isVideo,
+                            initialSpeakerEnabled = isSpeaker,
+                            onRemoteJoined = {
+                                remoteConnected = true
+                                callStatus = "accepted"
+                            },
+                            onRemoteLeft = {
+                                remoteConnected = false
+                                remoteVideoActive = false
+                            },
+                            onRemoteVideoActive = { active ->
+                                remoteVideoActive = active
+                                if (active) remoteConnected = true
+                            },
+                            onLocalVideoReady = { ready -> localVideoReady = ready },
+                            onErrorMessage = { msg -> rtcError = msg }
+                        )
+                        livekitController = lk
+                        activeKey = desiredKey
+                        lk.connect(token = token, overrideUrl = overrideUrl)
+                    }
                 }
-            },
-            onLocalVideoReady = { ready -> localVideoReady = ready },
-            onErrorMessage = { msg -> rtcError = msg }
-        )
-        ctrl.setSpeakerEnabled(isSpeaker)
-        ctrl.joinChannel(channelName, me.id.coerceAtLeast(1))
-        rtcController = ctrl
+            }
+            else -> { // "agora"
+                if (!isAgoraValid) {
+                    rtcError = if (agoraAppId.isBlank()) {
+                        "محرك Agora مفعّل، يرجى إضافة Agora App ID (32 حرفاً hex) من لوحة المسؤول."
+                    } else {
+                        "قيمة Agora App ID غير صحيحة (طولها ${agoraAppId.trim().length} حرفاً بدلاً من 32 حرفاً hex)."
+                    }
+                    return@LaunchedEffect
+                }
+                val ctrl = AgoraRtcController(
+                    context = context,
+                    appId = agoraAppId,
+                    isLiveBroadcast = false,
+                    isBroadcaster = true,
+                    isVideoEnabled = isVideo,
+                    initialSpeakerEnabled = isSpeaker,
+                    onRemoteUserJoined = { uid ->
+                        remoteUid = uid
+                        remoteConnected = true
+                        callStatus = "accepted"
+                    },
+                    onRemoteUserOffline = { uid ->
+                        if (remoteUid == uid) {
+                            remoteUid = 0
+                            remoteConnected = false
+                            remoteVideoActive = false
+                        }
+                    },
+                    onRemoteVideoActive = { uid, active ->
+                        if (uid == remoteUid || remoteUid == 0) {
+                            if (active) remoteUid = uid
+                            remoteVideoActive = active
+                        }
+                    },
+                    onLocalVideoReady = { ready -> localVideoReady = ready },
+                    onErrorMessage = { msg -> rtcError = msg }
+                )
+                ctrl.setSpeakerEnabled(isSpeaker)
+                ctrl.joinChannel(channelName, me.id.coerceAtLeast(1))
+                rtcController = ctrl
+                activeKey = desiredKey
+            }
+        }
     }
 
     fun hangup() {
         rtcController?.destroy()
         rtcController = null
+        livekitController?.destroy()
+        livekitController = null
         if (callId > 0) {
             scope.launch {
                 viewModel.modulesRepo.updateCallStatus(callId, "ended", secondsElapsed)
@@ -201,6 +275,8 @@ fun CallScreen(
         onDispose {
             rtcController?.destroy()
             rtcController = null
+            livekitController?.destroy()
+            livekitController = null
         }
     }
 
@@ -217,38 +293,66 @@ fun CallScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         val ctrl = rtcController
-        if (isVideo && ctrl != null && remoteUid != 0) {
-            key("remote_$remoteUid") {
-                AndroidView(
-                    factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachRemoteVideo(tv, remoteUid) } },
-                    update = { tv -> ctrl.attachRemoteVideo(tv, remoteUid) },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
+        val lk = livekitController
 
-        if (isVideo && ctrl != null && !isVideoDisabled) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .size(width = 114.dp, height = 160.dp)
-                    .border(2.dp, AppColors.Primary, RoundedCornerShape(14.dp))
-            ) {
-                AndroidView(
-                    factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachLocalVideo(tv) } },
-                    update = { tv ->
-                        if (!localVideoReady) ctrl.attachLocalVideo(tv)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+        if (isVideo && activeEngine == "livekit" && lk != null) {
+            if (remoteVideoActive || remoteConnected) {
+                key("lk_remote_$activeKey") {
+                    AndroidView(
+                        factory = { ctx -> TextureViewRenderer(ctx).also { tv -> lk.attachRemoteVideo(tv) } },
+                        update = { tv -> lk.attachRemoteVideo(tv) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (!isVideoDisabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(width = 114.dp, height = 160.dp)
+                        .border(2.dp, AppColors.Primary, RoundedCornerShape(14.dp))
+                ) {
+                    AndroidView(
+                        factory = { ctx -> TextureViewRenderer(ctx).also { tv -> lk.attachLocalVideo(tv) } },
+                        update = { tv -> if (!localVideoReady) lk.attachLocalVideo(tv) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        } else if (isVideo && ctrl != null) {
+            if (remoteUid != 0) {
+                key("remote_$remoteUid") {
+                    AndroidView(
+                        factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachRemoteVideo(tv, remoteUid) } },
+                        update = { tv -> ctrl.attachRemoteVideo(tv, remoteUid) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (!isVideoDisabled) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                        .size(width = 114.dp, height = 160.dp)
+                        .border(2.dp, AppColors.Primary, RoundedCornerShape(14.dp))
+                ) {
+                    AndroidView(
+                        factory = { ctx -> TextureView(ctx).also { tv -> ctrl.attachLocalVideo(tv) } },
+                        update = { tv -> if (!localVideoReady) ctrl.attachLocalVideo(tv) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
         // Caller Info Center Overlay (shown on audio calls or before remote video starts decoding)
-        if (!isVideo || remoteUid == 0 || !remoteVideoActive) {
+        if (!isVideo || !remoteVideoActive) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -259,10 +363,17 @@ fun CallScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(peerName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
+                val engineBadge = when (activeEngine) {
+                    "livekit" -> "LiveKit Cloud"
+                    "agora" -> "Agora RTC"
+                    else -> "معطل"
+                }
+                Text(engineBadge, color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                Spacer(modifier = Modifier.height(4.dp))
                 val statusLabel = when {
                     !hasPermissions -> "يرجى السماح بصلاحية الميكروفون والكاميرا"
-                    !isAgoraValid -> "إعداد Agora App ID غير صالح"
-                    callStatus == "accepted" || remoteUid != 0 ->
+                    rtcError != null -> "تعذر الاتصال"
+                    callStatus == "accepted" || remoteUid != 0 || remoteConnected ->
                         String.format("%02d:%02d", secondsElapsed / 60, secondsElapsed % 60)
                     else -> "جاري الاتصال..."
                 }
@@ -326,6 +437,7 @@ fun CallScreen(
                 bg = if (isMuted) AppColors.Warning else Color.White.copy(alpha = 0.16f)
             ) {
                 isMuted = !isMuted
+                lk?.setMuted(isMuted)
                 ctrl?.setMuted(isMuted)
             }
 
@@ -335,6 +447,7 @@ fun CallScreen(
                 bg = if (isSpeaker) AppColors.Primary else Color.White.copy(alpha = 0.16f)
             ) {
                 isSpeaker = !isSpeaker
+                lk?.setSpeakerEnabled(isSpeaker)
                 ctrl?.setSpeakerEnabled(isSpeaker)
             }
 
@@ -345,6 +458,7 @@ fun CallScreen(
                     bg = if (isVideoDisabled) AppColors.Warning else Color.White.copy(alpha = 0.16f)
                 ) {
                     isVideoDisabled = !isVideoDisabled
+                    lk?.setVideoMuted(isVideoDisabled)
                     ctrl?.setVideoMuted(isVideoDisabled)
                 }
 
@@ -353,8 +467,11 @@ fun CallScreen(
                     label = "تبديل",
                     bg = Color.White.copy(alpha = 0.16f)
                 ) {
-                    if (ctrl != null) ctrl.switchCamera()
-                    else rtcError = "الكاميرا غير جاهزة — تحقق من Agora App ID وصلاحية الكاميرا."
+                    when {
+                        lk != null -> lk.switchCamera()
+                        ctrl != null -> ctrl.switchCamera()
+                        else -> rtcError = "الكاميرا غير جاهزة — تحقق من إعدادات ${if (activeEngine == "livekit") "LiveKit" else "Agora"} وصلاحية الكاميرا."
+                    }
                 }
             }
 

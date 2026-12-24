@@ -271,6 +271,31 @@ class SupabaseClient {
         executeRaw(req, retryOn401 = true)
     }
 
+    suspend fun invokeEdgeFunction(
+        functionName: String,
+        payload: JSONObject = JSONObject()
+    ): SupabaseResponse = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("${baseUrl()}/functions/v1/$functionName")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .applySupabaseHeaders(useUserToken = true)
+            .build()
+        executeRaw(req, retryOn401 = true)
+    }
+
+    suspend fun checkEdgeFunctionStatus(functionName: String): Int = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("${baseUrl()}/functions/v1/$functionName")
+                .method("OPTIONS", null)
+                .applySupabaseHeaders(useUserToken = false)
+                .build()
+            httpClient.newCall(req).execute().use { it.code }
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
     // =========================================================================
     // Storage (/storage/v1)
     // =========================================================================

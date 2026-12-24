@@ -62,7 +62,8 @@ fun AdminDashboardScreen(
         "المستخدمون والتوثيق",
         "الشاشات والصفحات",
         "البلاغات والمحتوى",
-        "Agora و LiveKit"
+        "Agora و LiveKit",
+        "Supabase"
     )
 
     Scaffold(
@@ -190,6 +191,10 @@ fun AdminDashboardScreen(
                     currencyInitial = currencySymbol,
                     snackbar = snackbarHostState
                 )
+                7 -> AdminSupabaseTab(
+                    viewModel = viewModel,
+                    snackbar = snackbarHostState
+                )
             }
         }
     }
@@ -288,6 +293,9 @@ private fun AdminOverviewTab(
                     }
                     OutlinedButton(onClick = { onJumpToTab(6) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text("اختبار وإعدادات LiveKit و Agora")
+                    }
+                    OutlinedButton(onClick = { onJumpToTab(7) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("قاعدة بيانات Supabase وأكواد SQL")
                     }
                     OutlinedButton(onClick = { onJumpToTab(5) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text("البلاغات والحملات والمحتوى (${s.pendingReportsCount})")

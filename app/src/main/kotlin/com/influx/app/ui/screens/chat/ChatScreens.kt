@@ -265,6 +265,7 @@ fun ChatScreen(
                 val res = viewModel.modulesRepo.getMessages(activeConvId, isRoom)
                 if (res is RepoResult.Success) {
                     messages = res.data
+                    viewModel.refreshUnreadCounts()
                 }
             }
             delay(5000)

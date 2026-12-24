@@ -47,9 +47,11 @@ data class BrandConfig(
     val enableGradients: Boolean = true,
     val enableWaves: Boolean = true,
     val enableGlass: Boolean = true,
-    val activeCallEngine: String = "livekit", // "agora", "livekit", "auto"
+    val activeCallEngine: String = "livekit", // "livekit" or "agora"
+    val livekitEnabled: Boolean = true,
     val livekitUrl: String = "wss://abotalal-jiwvr8he.livekit.cloud",
     val livekitApiKey: String = "",
+    val agoraEnabled: Boolean = false,
     val minDeposit: Double = 5.0,
     val maxWithdrawal: Double = 5000.0
 ) {
@@ -66,14 +68,19 @@ data class BrandConfig(
         .put("enable_waves", enableWaves)
         .put("enable_glass", enableGlass)
         .put("active_call_engine", activeCallEngine)
+        .put("livekit_enabled", livekitEnabled)
         .put("livekit_url", livekitUrl)
         .put("livekit_api_key", livekitApiKey)
+        .put("agora_enabled", agoraEnabled)
         .put("min_deposit", minDeposit)
         .put("max_withdrawal", maxWithdrawal)
 
     companion object {
         fun fromJson(json: JSONObject?): BrandConfig {
             if (json == null) return BrandConfig()
+            val rawEngine = (json.optStr("active_call_engine") ?: "livekit").lowercase()
+            val lkEnabled = json.optBool("livekit_enabled", rawEngine != "agora")
+            val agEnabled = json.optBool("agora_enabled", rawEngine == "agora")
             return BrandConfig(
                 appName = json.optStr("app_name") ?: "ABOTALAL",
                 tagline = json.optStr("tagline") ?: "منصة التواصل والمبدعين",
@@ -86,9 +93,11 @@ data class BrandConfig(
                 enableGradients = json.optBool("enable_gradients", true),
                 enableWaves = json.optBool("enable_waves", true),
                 enableGlass = json.optBool("enable_glass", true),
-                activeCallEngine = json.optStr("active_call_engine") ?: "livekit",
+                activeCallEngine = if (rawEngine == "agora") "agora" else "livekit",
+                livekitEnabled = lkEnabled,
                 livekitUrl = json.optStr("livekit_url") ?: "wss://abotalal-jiwvr8he.livekit.cloud",
                 livekitApiKey = json.optStr("livekit_api_key") ?: "",
+                agoraEnabled = agEnabled,
                 minDeposit = json.optDoubleSafe("min_deposit", 5.0),
                 maxWithdrawal = json.optDoubleSafe("max_withdrawal", 5000.0)
             )
@@ -115,7 +124,28 @@ data class AppControlModel(
 ) {
     val livekitUrl: String get() = brandConfig.livekitUrl
     val livekitApiKey: String get() = brandConfig.livekitApiKey
+    val livekitEnabled: Boolean get() = brandConfig.livekitEnabled
+    val agoraEnabled: Boolean get() = brandConfig.agoraEnabled
     val activeCallEngine: String get() = brandConfig.activeCallEngine
+
+    /** Returns "livekit", "agora", or "none" strictly honoring enabled flags without cross-requiring the other service. */
+    fun resolvedActiveEngine(): String = when (brandConfig.activeCallEngine.lowercase()) {
+        "livekit" -> when {
+            brandConfig.livekitEnabled -> "livekit"
+            brandConfig.agoraEnabled -> "agora"
+            else -> "none"
+        }
+        "agora" -> when {
+            brandConfig.agoraEnabled -> "agora"
+            brandConfig.livekitEnabled -> "livekit"
+            else -> "none"
+        }
+        else -> when {
+            brandConfig.livekitEnabled -> "livekit"
+            brandConfig.agoraEnabled -> "agora"
+            else -> "none"
+        }
+    }
 
     companion object {
         fun fromJson(json: JSONObject): AppControlModel {
